@@ -74,4 +74,29 @@ export function AppText({
   const resolvedColor = color
     ? theme.colors[color] || color
     : theme.colors[config.colorKey];
+
+  return (
+    <Text
+      style={[
+        styles.base,
+        {
+          fontSize,
+          fontWeight,
+          lineHeight: Math.round(fontSize * lineHeightMultiplier),
+          color: resolvedColor,
+          textAlign: align,
+        },
+        style,
+      ]}
+      {...rest}
+    >
+      {children}
+    </Text>
+  );
 }
+
+const styles = StyleSheet.create({
+  base: {
+    includeFontPadding: false,
+  },
+});
