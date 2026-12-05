@@ -4,6 +4,8 @@ export { IconButton } from './ui/IconButton';
 export { AppButton } from './ui/AppButton';
 export { SearchInput } from './ui/SearchInput';
 export { Divider } from './ui/Divider';
+export { WallpaperCard } from './ui/WallpaperCard';
+export { CategoryPillList } from './ui/CategoryPillList';
 
 export { ScreenContainer } from './layout/ScreenContainer';
 export { ScreenHeader } from './layout/ScreenHeader';

@@ -1,0 +1,164 @@
+import React, { memo } from 'react';
+import { View, Image, Pressable, StyleSheet } from 'react-native';
+import { Heart } from 'lucide-react-native';
+import { useTheme } from '../../hooks/useTheme';
+import { AppText } from './AppText';
+
+function WallpaperCardComponent({
+  wallpaper,
+  onPress,
+  isFavorite = false,
+  onToggleFavorite,
+  aspectRatio = 0.62,
+  style,
+}) {
+  const { theme } = useTheme();
+  const { source, metadata } = wallpaper;
+
+  return (
+    <Pressable
+      onPress={() => onPress?.(wallpaper)}
+      accessibilityRole="button"
+      accessibilityLabel={metadata.title}
+      style={({ pressed }) => [
+        styles.container,
+        {
+          aspectRatio,
+          backgroundColor:
+            metadata.dominantColor || theme.colors.surfaceElevated,
+          borderColor: theme.colors.glassBorder,
+          borderRadius: theme.radius.lg,
+        },
+        pressed && styles.pressed,
+        style,
+      ]}
+    >
+      <Image
+        source={{ uri: source.previewUrl }}
+        resizeMode="cover"
+        style={StyleSheet.absoluteFill}
+      />
+
+      <View style={styles.topRow}>
+        <View
+          style={[
+            styles.providerBadge,
+            {
+              backgroundColor: 'rgba(9, 11, 16, 0.58)',
+              borderColor: 'rgba(255, 255, 255, 0.14)',
+              borderRadius: theme.radius.full,
+            },
+          ]}
+        >
+          <AppText
+            variant="label"
+            color="#F4F5F8"
+            style={styles.providerText}
+            numberOfLines={1}
+          >
+            {source.provider.toUpperCase()}
+          </AppText>
+        </View>
+
+        {onToggleFavorite && (
+          <Pressable
+            onPress={() => onToggleFavorite(wallpaper.id)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isFavorite ? 'Remove from favorites' : 'Add to favorites'
+            }
+            style={[
+              styles.favoriteBtn,
+              {
+                backgroundColor: 'rgba(9, 11, 16, 0.58)',
+                borderColor: 'rgba(255, 255, 255, 0.14)',
+                borderRadius: theme.radius.full,
+              },
+            ]}
+          >
+            <Heart
+              size={14}
+              color={isFavorite ? theme.colors.danger : '#F4F5F8'}
+              fill={isFavorite ? theme.colors.danger : 'transparent'}
+              strokeWidth={2.1}
+            />
+          </Pressable>
+        )}
+      </View>
+
+      <View
+        style={[
+          styles.footer,
+          {
+            backgroundColor: 'rgba(9, 11, 16, 0.64)',
+            borderTopColor: 'rgba(255, 255, 255, 0.10)',
+          },
+        ]}
+      >
+        <AppText
+          variant="caption"
+          weight="semibold"
+          color="#F4F5F8"
+          numberOfLines={1}
+        >
+          {metadata.title}
+        </AppText>
+        <AppText
+          variant="label"
+          color="rgba(244, 245, 248, 0.72)"
+          numberOfLines={1}
+          style={styles.photographer}
+        >
+          {source.photographer}
+        </AppText>
+      </View>
+    </Pressable>
+  );
+}
+
+export const WallpaperCard = memo(WallpaperCardComponent);
+
+const styles = StyleSheet.create({
+  container: {
+    overflow: 'hidden',
+    borderWidth: 1,
+    justifyContent: 'space-between',
+  },
+  pressed: {
+    opacity: 0.9,
+    transform: [{ scale: 0.985 }],
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 10,
+  },
+  providerBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderWidth: 1,
+  },
+  providerText: {
+    fontSize: 9.5,
+    letterSpacing: 0.8,
+  },
+  favoriteBtn: {
+    width: 30,
+    height: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  footer: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  photographer: {
+    fontSize: 10.5,
+    marginTop: 2,
+    fontWeight: '400',
+  },
+});

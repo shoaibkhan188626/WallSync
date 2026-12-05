@@ -69,7 +69,7 @@ export function AppText({
     ? theme.typography.weights[weight] || weight
     : theme.typography.weights[config.weight];
 
-  const lineHeightMultiplier = theme.typography.lineHeight[config.lineHeight];
+  const lineHeightMultiplier = theme.typography.lineHeights[config.lineHeight];
 
   const resolvedColor = color
     ? theme.colors[color] || color

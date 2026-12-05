@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, ScrollView, StatusBar, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useTheme } from '@react-navigation/native';
+import { useTheme } from '../../hooks/useTheme';
 
 export function ScreenContainer({
   children,
