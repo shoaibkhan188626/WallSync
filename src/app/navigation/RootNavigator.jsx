@@ -7,6 +7,7 @@ import {
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useTheme } from '../../hooks/useTheme';
 import { MainTabNavigator } from './MainTabNavigator';
+import { WallpaperDetailsScreen } from '../../features/wallpaper-details/screens/WallpaperDetailsScreen';
 
 const Stack = createNativeStackNavigator();
 
@@ -40,6 +41,11 @@ export function RootNavigator() {
         }}
       >
         <Stack.Screen name="MainTabs" component={MainTabNavigator} />
+        <Stack.Screen
+          name="WallpaperDetails"
+          component={WallpaperDetailsScreen}
+          options={{ animation: 'slide_from_bottom' }}
+        />
       </Stack.Navigator>
     </NavigationContainer>
   );

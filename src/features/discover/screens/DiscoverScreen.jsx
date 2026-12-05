@@ -1,7 +1,11 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { View, StyleSheet, FlatList } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Sparkles, RefreshCw, SlidersHorizontal } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useFavorites } from '../../../hooks/useFavorites';
+import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
+import { MOCK_WALLPAPERS } from '../../../services/mockWallpapers';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -11,6 +15,8 @@ import {
   AppButton,
   IconButton,
   SearchInput,
+  CategoryPillList,
+  WallpaperCard,
 } from '../../../components';
 
 const CURATED_CATEGORIES = [
@@ -24,16 +30,31 @@ const CURATED_CATEGORIES = [
 
 export function DiscoverScreen({ navigation }) {
   const { theme } = useTheme();
+  const { isFavorite, toggleFavorite } = useFavorites();
+  const insets = useSafeAreaInsets();
+  const [selectedCategory, setSelectedCategory] = useState('all');
 
-  return (
-    <ScreenContainer scrollable>
+  const filteredWallpapers = useMemo(() => {
+    if (selectedCategory === 'all') {
+      return MOCK_WALLPAPERS;
+    }
+    return MOCK_WALLPAPERS.filter(item =>
+      item.metadata.categories(selectedCategory),
+    );
+  }, [selectedCategory]);
+
+  const openDetails = wallpaper => {
+    navigation.navigate('WallpaperDetails', { wallpaper });
+  };
+
+  const renderHeader = () => (
+    <View>
       <ScreenHeader
-        subtitle="WallSync Studio"
-        title="Discover"
+        subtitle="Discover"
         rightAction={
           <IconButton
             icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
-            accessibilityLabel="Filter feed"
+            accessibilityLabel="Open search filters"
             onPress={() => navigation.navigate('Search')}
           />
         }
@@ -42,13 +63,20 @@ export function DiscoverScreen({ navigation }) {
       <SearchInput
         placeholder="Search photography, cameras, places..."
         onPress={() => navigation.navigate('Search')}
+        style={{ marginBottom: theme.spacing.md }}
+      />
+
+      <CategoryPillList
+        categories={WALLPAPER_CATEGORIES}
+        selectedId={selectedCategory}
+        onSelect={setSelectedCategory}
         style={{ marginBottom: theme.spacing.lg }}
       />
 
       <GlassCard
         variant="glass"
         elevated
-        style={{ marginBottom: theme.spacing.xl }}
+        style={{ marginBottom: theme.spacing.lg }}
       >
         <View style={styles.badgeRow}>
           <Sparkles size={15} color={theme.colors.primary} />
@@ -72,44 +100,48 @@ export function DiscoverScreen({ navigation }) {
         </AppText>
 
         <AppText variant="caption" style={{ marginBottom: theme.spacing.md }}>
-          Schedule time-based, collection-driven, and offline-ready rotations
-          across both screens.
+          Schedule time-based, collection-driven, and offline rotations across
+          both screens
         </AppText>
 
         <AppButton
           title="Configure Automation"
           variant="glass"
           size="sm"
-          leftIcon={<RefreshCw size={15} color={theme.colors.primary} />}
+          leftIcon={<RefreshCw size={15} color={theme.spacing.primary} />}
           onPress={() => navigation.navigate('Settings')}
         />
+
+        <SectionHeader
+          title="Curated Feed"
+          subtitle={`${filteredWallpapers.length} high-resolution photographs`}
+        />
       </GlassCard>
+    </View>
+  );
 
-      <SectionHeader
-        title="Photography Categories"
-        subtitle="Curated high-resolution collections"
-        actionLabel="Explore all"
-        onActionPress={() => navigation.navigate('Search')}
+  return (
+    <ScreenContainer>
+      <FlatList
+        data={filteredWallpapers}
+        keyExtractor={item => item.id}
+        numColumns={2}
+        showsVerticalScrollIndicator={false}
+        ListHeaderComponent={renderHeader}
+        columnWrapperStyle={styles.columnWrapper}
+        contentContainerStyle={{
+          paddingBottom: insets.bottom + 104,
+        }}
+        renderItem={({ item }) => (
+          <WallpaperCard
+            wallpaper={item}
+            isFavorite={isFavorite(item.id)}
+            onToggleFavorite={toggleFavorite}
+            onPress={openDetails}
+            style={styles.gridItem}
+          />
+        )}
       />
-
-      <View style={styles.categoryGrid}>
-        {CURATED_CATEGORIES.map(category => (
-          <GlassCard
-            key={category}
-            variant="surface"
-            padding="md"
-            style={styles.categoryCard}
-            onPress={() => navigation.navigate('Search')}
-          >
-            <AppText variant="bodyMedium" weight="semibold" numberOfLines={1}>
-              {category}
-            </AppText>
-            <AppText variant="caption" style={{ marginTop: theme.spacing.xxs }}>
-              Curated feed
-            </AppText>
-          </GlassCard>
-        ))}
-      </View>
     </ScreenContainer>
   );
 }
@@ -119,13 +151,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  categoryGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+
+  columnWrapper: {
     justifyContent: 'space-between',
-    gap: 12,
+    marginBottom: 12,
   },
-  categoryCard: {
-    width: '48%',
+
+  gridItem: {
+    width: '48.2%',
   },
 });
