@@ -109,10 +109,7 @@ function AnimatedTabItem({
 
         <Animated.View
           style={{
-            transform: [
-              { scale: iconScale },
-              { translateY: iconTranslateY },
-            ],
+            transform: [{ scale: iconScale }, { translateY: iconTranslateY }],
           }}
         >
           <IconComponent
@@ -141,7 +138,7 @@ export function BottomNavigation({ state, descriptors, navigation }) {
   const insets = useSafeAreaInsets();
 
   const barBackground = isDark
-    ? 'rgba(17, 21, 29, 0.94)'
+    ? 'rgba(10, 10, 12, 0.95)'
     : 'rgba(255, 255, 255, 0.94)';
 
   const activePillBg = isDark

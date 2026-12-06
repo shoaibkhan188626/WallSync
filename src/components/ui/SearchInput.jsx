@@ -26,11 +26,7 @@ export function SearchInput({
     }
   };
 
-  const containerBg = isDark
-    ? isFocused
-      ? 'rgba(25, 31, 42, 0.92)'
-      : 'rgba(17, 21, 29, 0.86)'
-    : '#FFFFFF';
+  const containerBg = isDark ? (isFocused ? '#121216' : '#0A0A0C') : '#FFFFFF';
 
   const iconWellBg = isFocused
     ? isDark

@@ -16,7 +16,7 @@ export const ThemeContext = createContext(null);
 
 export function ThemeProvider({ children }) {
   const systemColorScheme = useColorScheme();
-  const [themePreference, setThemePreference] = useState('dark');
+  const [themePreference, setThemePreference] = useState('system');
   const [isReady, setIsReady] = useState(false);
 
   useEffect(() => {

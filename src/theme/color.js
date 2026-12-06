@@ -1,24 +1,24 @@
 export const colors = {
   dark: {
-    background: '#090B10',
-    surface: '#11151D',
-    surfaceElevated: '#191F2A',
-    glass: 'rgba(255,255,255,0.055)',
-    glassBorder: 'rgba(255,255,255,0.10)',
+    background: '#000000',
+    surface: '#0A0A0C',
+    surfaceElevated: '#121216',
+    glass: 'rgba(255,255,255,0.05)',
+    glassBorder: 'rgba(255,255,255,0.11)',
 
     primary: '#B7C8FF',
     primaryMuted: '#879BCF',
     accent: '#A9C7D8',
 
-    text: '#F4F5F8',
-    textSecondary: '#9299A8',
-    textMuted: '#626A79',
+    text: '#F5F6F8',
+    textSecondary: '#9499A6',
+    textMuted: '#5E6472',
 
     success: '#78C9A5',
     warning: '#E8BB79',
     danger: '#E88787',
 
-    overlay: 'rgba(0,0,0,0.65)',
+    overlay: 'rgba(0,0,0,0.78)',
   },
 
   light: {
