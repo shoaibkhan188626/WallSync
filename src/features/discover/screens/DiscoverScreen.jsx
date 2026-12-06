@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { View, StyleSheet, FlatList } from 'react-native';
+import { View, FlatList, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Sparkles, RefreshCw, SlidersHorizontal } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
@@ -19,15 +19,6 @@ import {
   WallpaperCard,
 } from '../../../components';
 
-const CURATED_CATEGORIES = [
-  'Nature & Landscapes',
-  'Architecture',
-  'Space & Astro',
-  'Automotive',
-  'Wildlife & Macro',
-  'Cinematic',
-];
-
 export function DiscoverScreen({ navigation }) {
   const { theme } = useTheme();
   const { isFavorite, toggleFavorite } = useFavorites();
@@ -39,7 +30,7 @@ export function DiscoverScreen({ navigation }) {
       return MOCK_WALLPAPERS;
     }
     return MOCK_WALLPAPERS.filter(item =>
-      item.metadata.categories(selectedCategory),
+      item.metadata.categories.includes(selectedCategory),
     );
   }, [selectedCategory]);
 
@@ -50,7 +41,8 @@ export function DiscoverScreen({ navigation }) {
   const renderHeader = () => (
     <View>
       <ScreenHeader
-        subtitle="Discover"
+        subtitle="WallSync Studio"
+        title="Discover"
         rightAction={
           <IconButton
             icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
@@ -100,23 +92,23 @@ export function DiscoverScreen({ navigation }) {
         </AppText>
 
         <AppText variant="caption" style={{ marginBottom: theme.spacing.md }}>
-          Schedule time-based, collection-driven, and offline rotations across
-          both screens
+          Schedule time-based, collection-driven, and offline-ready rotations
+          across both screens.
         </AppText>
 
         <AppButton
           title="Configure Automation"
           variant="glass"
           size="sm"
-          leftIcon={<RefreshCw size={15} color={theme.spacing.primary} />}
+          leftIcon={<RefreshCw size={15} color={theme.colors.primary} />}
           onPress={() => navigation.navigate('Settings')}
         />
-
-        <SectionHeader
-          title="Curated Feed"
-          subtitle={`${filteredWallpapers.length} high-resolution photographs`}
-        />
       </GlassCard>
+
+      <SectionHeader
+        title="Curated Feed"
+        subtitle={`${filteredWallpapers.length} high-resolution photographs`}
+      />
     </View>
   );
 
@@ -151,12 +143,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-
   columnWrapper: {
     justifyContent: 'space-between',
     marginBottom: 12,
   },
-
   gridItem: {
     width: '48.2%',
   },

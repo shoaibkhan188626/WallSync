@@ -1,7 +1,14 @@
-import React, { useState } from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { View, FlatList, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Search as SearchIcon } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useFavorites } from '../../../hooks/useFavorites';
+import {
+  IMAGE_PROVIDERS,
+  WALLPAPER_CATEGORIES,
+} from '../../../utils/constants';
+import { MOCK_WALLPAPERS } from '../../../services/mockWallpapers';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -9,108 +16,172 @@ import {
   GlassCard,
   AppText,
   SearchInput,
+  CategoryPillList,
+  WallpaperCard,
 } from '../../../components';
 
-const PROVIDERS = [
-  'All Providers',
-  'NASA',
-  'Openverse',
-  'Wikimedia',
-  'Unsplash',
-];
-
-export function SearchScreen() {
+export function SearchScreen({ navigation }) {
   const { theme } = useTheme();
-  const [query, setQuery] = useState('');
-  const [selectProvider, setSelectProvider] = useState('All Providers');
+  const { isFavorite = () => false, toggleFavorite = () => {} } =
+    useFavorites();
+  const insets = useSafeAreaInsets();
 
-  return (
-    <ScreenContainer scrollable>
+  const [query, setQuery] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState('all');
+  const [selectedCategory, setSelectedCategory] = useState('all');
+
+  const handleQueryChange = value => {
+    if (typeof value === 'string') {
+      setQuery(value);
+    } else if (value?.nativeEvent?.text !== undefined) {
+      setQuery(value.nativeEvent.text);
+    } else {
+      setQuery('');
+    }
+  };
+
+  const results = useMemo(() => {
+    const normalizedQuery =
+      typeof query === 'string' ? query.trim().toLowerCase() : '';
+
+    return MOCK_WALLPAPERS.filter(item => {
+      if (
+        selectedProvider !== 'all' &&
+        item.source.provider !== selectedProvider
+      ) {
+        return false;
+      }
+
+      if (
+        selectedCategory !== 'all' &&
+        !item.metadata.categories.includes(selectedCategory)
+      ) {
+        return false;
+      }
+
+      if (!normalizedQuery) {
+        return true;
+      }
+
+      const haystack = [
+        item.metadata.title,
+        item.source.photographer,
+        item.source.provider,
+        ...item.metadata.tags,
+        ...item.metadata.categories,
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      return haystack.includes(normalizedQuery);
+    });
+  }, [query, selectedProvider, selectedCategory]);
+
+  const openDetails = wallpaper => {
+    navigation.navigate('WallpaperDetails', { wallpaper });
+  };
+
+  // FIX: Store header as a JSX element rather than an inline render function
+  // so FlatList updates it in place instead of unmounting SearchInput on every keystroke.
+  const headerElement = (
+    <View>
       <ScreenHeader subtitle="Multi-Provider Catalog" title="Search" />
 
       <SearchInput
         value={query}
-        onChangeText={setQuery}
+        onChangeText={handleQueryChange}
         placeholder="Mountains, astrophotography, architecture..."
+        style={{ marginBottom: theme.spacing.md }}
+      />
+
+      <CategoryPillList
+        categories={IMAGE_PROVIDERS}
+        selectedId={selectedProvider}
+        onSelect={setSelectedProvider}
+        style={{ marginBottom: theme.spacing.sm }}
+      />
+
+      <CategoryPillList
+        categories={WALLPAPER_CATEGORIES}
+        selectedId={selectedCategory}
+        onSelect={setSelectedCategory}
         style={{ marginBottom: theme.spacing.lg }}
       />
 
       <SectionHeader
-        title="Sources"
-        subtitle="Filter across independent photography catalogs"
+        title="Results"
+        subtitle={`${results.length} matching wallpapers`}
       />
+    </View>
+  );
 
-      <View style={styles.chipRow}>
-        {PROVIDERS.map(provider => {
-          const active = selectProvider === provider;
-          return (
-            <GlassCard
-              key={provider}
-              variant={active ? 'elevated' : 'glass'}
-              padding="xs"
-              radius="full"
-              onPress={() => setSelectProvider(provider)}
-              style={[
-                styles.chip,
-                active && { borderColor: theme.colors.primary },
-              ]}
-            >
-              <AppText
-                variant="caption"
-                weight={active ? 'semibold' : 'regular'}
-                color={active ? 'primary' : 'textSecondary'}
-                style={{ paddingHorizontal: theme.spacing.xs }}
-              >
-                {provider}
-              </AppText>
-            </GlassCard>
-          );
-        })}
-      </View>
-
-      <GlassCard
-        variant="glass"
-        padding="xl"
-        style={{ marginTop: theme.spacing.xl, alignItems: 'center' }}
+  const renderEmpty = () => (
+    <GlassCard
+      variant="glass"
+      padding="xl"
+      style={{ marginTop: theme.spacing.md, alignItems: 'center' }}
+    >
+      <View
+        style={[
+          styles.emptyIconWrap,
+          {
+            backgroundColor: theme.colors.surfaceElevated,
+            borderRadius: theme.radius.full,
+            marginBottom: theme.spacing.md,
+          },
+        ]}
       >
-        <View
-          style={[
-            styles.emptyIconWrap,
-            {
-              backgroundColor: theme.colors.surfaceElevated,
-              borderRadius: theme.radius.full,
-              marginBottom: theme.spacing.md,
-            },
-          ]}
-        >
-          <SearchIcon size={22} color={theme.colors.primary} />
-        </View>
-        <AppText variant="subheading" align="center">
-          {query ? `Searching "${query}"` : 'Ready to explore'}
-        </AppText>
+        <SearchIcon size={22} color={theme.colors.primary} />
+      </View>
+      <AppText variant="subheading" align="center">
+        No matching photographs
+      </AppText>
+      <AppText
+        variant="caption"
+        align="center"
+        style={{ marginTop: theme.spacing.xs }}
+      >
+        Try clearing a provider or category filter or searching another keyword.
+      </AppText>
+    </GlassCard>
+  );
 
-        <AppText
-          variant="caption"
-          align="center"
-          style={{ marginTop: theme.spacing.xs }}
-        >
-          {query
-            ? `Filtering ${selectProvider} for portrait high-resolution photography.`
-            : 'Type a keyword above or pick a provider source to query verified photography'}
-        </AppText>
-      </GlassCard>
+  return (
+    <ScreenContainer>
+      <FlatList
+        data={results}
+        keyExtractor={item => item.id}
+        numColumns={2}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        // FIX: Pass JSX element directly instead of `renderHeader` function
+        ListHeaderComponent={headerElement}
+        ListEmptyComponent={renderEmpty}
+        columnWrapperStyle={styles.columnWrapper}
+        contentContainerStyle={{
+          paddingBottom: insets.bottom + 104,
+        }}
+        renderItem={({ item }) => (
+          <WallpaperCard
+            wallpaper={item}
+            isFavorite={isFavorite(item.id)}
+            onToggleFavorite={toggleFavorite}
+            onPress={openDetails}
+            style={styles.gridItem}
+          />
+        )}
+      />
     </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
+  columnWrapper: {
+    justifyContent: 'space-between',
+    marginBottom: 12,
   },
-  chip: {
-    alignSelf: 'flex-start',
+  gridItem: {
+    width: '48.2%',
   },
   emptyIconWrap: {
     width: 52,

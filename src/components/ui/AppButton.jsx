@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, ActivityIndicator, View, StyleSheet } from 'react-native';
-import { AppText } from './AppText';
 import { useTheme } from '../../hooks/useTheme';
+import { AppText } from './AppText';
 
 export function AppButton({
   title,
@@ -19,10 +19,15 @@ export function AppButton({
   const { theme, isDark } = useTheme();
 
   const isPrimary = variant === 'primary';
+  const primaryBg = theme.colors.primary || (isDark ? '#B7C8FF' : '#526CA8');
   const primaryTextColor = isDark ? '#090B10' : '#FFFFFF';
 
   const variantContainer = {
     primary: {
+      backgroundColor: primaryBg,
+      borderWidth: 0,
+    },
+    glass: {
       backgroundColor: theme.colors.glass,
       borderColor: theme.colors.glassBorder,
       borderWidth: 1,
@@ -44,7 +49,6 @@ export function AppButton({
       paddingHorizontal: theme.spacing.lg,
       minHeight: 46,
     },
-
     lg: {
       paddingVertical: theme.spacing.md,
       paddingHorizontal: theme.spacing.xl,
@@ -66,6 +70,7 @@ export function AppButton({
         variantContainer[variant] || variantContainer.primary,
         fullWidth && styles.fullWidth,
         pressed && !disabled && !loading && styles.pressed,
+        (disabled || loading) && styles.disabled,
         style,
       ]}
       {...rest}
@@ -75,17 +80,17 @@ export function AppButton({
       ) : (
         <View style={styles.content}>
           {leftIcon && <View style={styles.iconLeft}>{leftIcon}</View>}
+          <AppText
+            variant="bodyMedium"
+            weight="semibold"
+            color={textColor}
+            numberOfLines={1}
+          >
+            {title}
+          </AppText>
+          {rightIcon && <View style={styles.iconRight}>{rightIcon}</View>}
         </View>
       )}
-      <AppText
-        variant="bodyMedium"
-        weight="semiBold"
-        color={textColor}
-        numberOfLines={1}
-      >
-        {title}
-      </AppText>
-      {rightIcon && <View style={styles.iconRight}>{rightIcon}</View>}
     </Pressable>
   );
 }
@@ -95,24 +100,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-
   fullWidth: {
     width: '100%',
   },
-
   content: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
   },
-
   iconLeft: {
     marginRight: 8,
   },
   iconRight: {
     marginLeft: 8,
   },
-
   pressed: {
     opacity: 0.85,
     transform: [{ scale: 0.985 }],

@@ -45,9 +45,7 @@ export function SettingsScreen() {
             >
               <IconComponent
                 size={20}
-                color={
-                  isSelected ? theme.colors.primary : theme.colors.textSecondary
-                }
+                color={isSelected ? theme.colors.primary : theme.colors.textSecondary}
               />
               <AppText
                 variant="caption"
@@ -77,8 +75,7 @@ export function SettingsScreen() {
               Application Shell Ready
             </AppText>
             <AppText variant="caption" style={{ marginTop: 2 }}>
-              React Native 0.88.1 • Native Kotlin automation bridge queued for
-              Phase 7
+              React Native 0.88.1 • Native Kotlin automation bridge queued for Phase 7
             </AppText>
           </View>
         </View>

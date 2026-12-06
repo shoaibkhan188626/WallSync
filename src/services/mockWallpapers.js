@@ -1,6 +1,3 @@
-// Canonical Wallpaper Data Model placeholder catalog for Phase 2 UI development.
-// Replace/augment with live Cloudflare Workers backend responses in Phase 4.
-
 export const MOCK_WALLPAPERS = [
   {
     id: 'ws_001',
