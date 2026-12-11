@@ -5,17 +5,19 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { MOCK_WALLPAPERS } from '../../services/mockWallpapers';
 
 const FAVORITES_STORAGE_KEY = '@wallsync/favorites_v1';
 const COLLECTIONS_STORAGE_KEY = '@wallsync/collections_v1';
+const SAVED_ITEMS_STORAGE_KEY = '@wallsync/saved_wallpapers_v1';
 
 export const FavoritesContext = createContext(null);
 
 export function FavoritesProvider({ children }) {
   const [favoriteIds, setFavoriteIds] = useState([]);
   const [collections, setCollections] = useState([]);
+  const [savedWallpapersMap, setSavedWallpapersMap] = useState({});
   const [isReady, setIsReady] = useState(false);
 
   useEffect(() => {
@@ -23,10 +25,13 @@ export function FavoritesProvider({ children }) {
 
     const loadVault = async () => {
       try {
-        const [rawFavorites, rawCollections] = await Promise.all([
-          AsyncStorage.getItem(FAVORITES_STORAGE_KEY),
-          AsyncStorage.getItem(COLLECTIONS_STORAGE_KEY),
-        ]);
+        const [rawFavorites, rawCollections, rawSavedItems] = await Promise.all(
+          [
+            AsyncStorage.getItem(FAVORITES_STORAGE_KEY),
+            AsyncStorage.getItem(COLLECTIONS_STORAGE_KEY),
+            AsyncStorage.getItem(SAVED_ITEMS_STORAGE_KEY),
+          ],
+        );
 
         if (!isMounted) {
           return;
@@ -45,14 +50,22 @@ export function FavoritesProvider({ children }) {
             setCollections(parsedCols);
           }
         }
+
+        if (rawSavedItems) {
+          const parsedMap = JSON.parse(rawSavedItems);
+          if (parsedMap && typeof parsedMap === 'object') {
+            setSavedWallpapersMap(parsedMap);
+          }
+        }
       } catch (error) {
-        console.warn('[FavoritesProvider] failed to load vault:', error);
+        console.warn('[FavoritesProvider] Failed to load vault:', error);
       } finally {
         if (isMounted) {
           setIsReady(true);
         }
       }
     };
+
     loadVault();
 
     return () => {
@@ -82,8 +95,47 @@ export function FavoritesProvider({ children }) {
     }
   }, []);
 
+  const persistSavedWallpapers = useCallback(async nextMap => {
+    try {
+      await AsyncStorage.setItem(
+        SAVED_ITEMS_STORAGE_KEY,
+        JSON.stringify(nextMap),
+      );
+    } catch (error) {
+      console.warn(
+        '[FavoritesProvider] Failed to save wallpaper snapshot:',
+        error,
+      );
+    }
+  }, []);
+
+  const cacheWallpaperSnapshot = useCallback(
+    wallpaper => {
+      if (!wallpaper?.id) {
+        return;
+      }
+      setSavedWallpapersMap(prev => {
+        const next = { ...prev, [wallpaper.id]: wallpaper };
+        persistSavedWallpapers(next);
+        return next;
+      });
+    },
+    [persistSavedWallpapers],
+  );
+
   const toggleFavorite = useCallback(
-    wallpaperId => {
+    wallpaperOrId => {
+      const isObject =
+        typeof wallpaperOrId === 'object' && wallpaperOrId !== null;
+      const wallpaperId = isObject ? wallpaperOrId.id : wallpaperOrId;
+      if (!wallpaperId) {
+        return;
+      }
+
+      if (isObject) {
+        cacheWallpaperSnapshot(wallpaperOrId);
+      }
+
       setFavoriteIds(prev => {
         const exists = prev.includes(wallpaperId);
         const next = exists
@@ -93,12 +145,20 @@ export function FavoritesProvider({ children }) {
         return next;
       });
     },
-    [persistFavorites],
+    [persistFavorites, cacheWallpaperSnapshot],
   );
 
   const isFavorite = useCallback(
     wallpaperId => favoriteIds.includes(wallpaperId),
     [favoriteIds],
+  );
+
+  const getSavedWallpaperById = useCallback(
+    wallpaperId =>
+      savedWallpapersMap[wallpaperId] ||
+      MOCK_WALLPAPERS.find(item => item.id === wallpaperId) ||
+      null,
+    [savedWallpapersMap],
   );
 
   const createCollection = useCallback(
@@ -121,6 +181,7 @@ export function FavoritesProvider({ children }) {
         persistCollections(next);
         return next;
       });
+
       return newCollection;
     },
     [persistCollections],
@@ -158,7 +219,18 @@ export function FavoritesProvider({ children }) {
   );
 
   const toggleWallpaperInCollection = useCallback(
-    (collectionId, wallpaperId) => {
+    (collectionId, wallpaperOrId) => {
+      const isObject =
+        typeof wallpaperOrId === 'object' && wallpaperOrId !== null;
+      const wallpaperId = isObject ? wallpaperOrId.id : wallpaperOrId;
+      if (!wallpaperId) {
+        return;
+      }
+
+      if (isObject) {
+        cacheWallpaperSnapshot(wallpaperOrId);
+      }
+
       setCollections(prev => {
         const next = prev.map(col => {
           if (col.id !== collectionId) {
@@ -179,7 +251,7 @@ export function FavoritesProvider({ children }) {
         return next;
       });
     },
-    [persistCollections],
+    [persistCollections, cacheWallpaperSnapshot],
   );
 
   const value = useMemo(
@@ -192,6 +264,7 @@ export function FavoritesProvider({ children }) {
       renameCollection,
       deleteCollection,
       toggleWallpaperInCollection,
+      getSavedWallpaperById,
       isReady,
     }),
     [
@@ -203,6 +276,7 @@ export function FavoritesProvider({ children }) {
       renameCollection,
       deleteCollection,
       toggleWallpaperInCollection,
+      getSavedWallpaperById,
       isReady,
     ],
   );
