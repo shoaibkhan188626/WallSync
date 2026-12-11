@@ -1,17 +1,34 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { View, FlatList, Animated, Pressable, StyleSheet } from 'react-native';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  View,
+  FlatList,
+  Animated,
+  Pressable,
+  RefreshControl,
+  ActivityIndicator,
+  StyleSheet,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Sparkles,
   RefreshCw,
   SlidersHorizontal,
   ArrowUp,
+  WifiOff,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
 import { MOCK_WALLPAPERS } from '../../../services/mockWallpapers';
+import{} from '../../../services/'
 import {
+  WallpaperGridSkeleton,
   ScreenContainer,
   ScreenHeader,
   SectionHeader,
