@@ -1,10 +1,4 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   FlatList,
@@ -25,10 +19,8 @@ import {
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
-import { MOCK_WALLPAPERS } from '../../../services/mockWallpapers';
-import{} from '../../../services/'
+import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import {
-  WallpaperGridSkeleton,
   ScreenContainer,
   ScreenHeader,
   SectionHeader,
@@ -39,9 +31,11 @@ import {
   SearchInput,
   CategoryPillList,
   WallpaperCard,
+  WallpaperGridSkeleton,
 } from '../../../components';
 
 const SCROLL_TOP_THRESHOLD = 450;
+const PAGE_SIZE = 20;
 
 export function DiscoverScreen({ navigation }) {
   const { theme, isDark } = useTheme();
@@ -49,19 +43,104 @@ export function DiscoverScreen({ navigation }) {
   const insets = useSafeAreaInsets();
 
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [wallpapers, setWallpapers] = useState([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingInitial, setLoadingInitial] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [isOfflineFallback, setIsOfflineFallback] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
   const listRef = useRef(null);
   const fabAnim = useRef(new Animated.Value(0)).current;
+  const activeCategoryRef = useRef(selectedCategory);
 
-  const filteredWallpapers = useMemo(() => {
-    if (selectedCategory === 'all') {
-      return MOCK_WALLPAPERS;
+  const loadFeed = useCallback(
+    async ({ targetCategory, targetPage, replace = false }) => {
+      const result = await fetchDiscoverWallpapers({
+        category: targetCategory,
+        page: targetPage,
+        pageSize: PAGE_SIZE,
+      });
+
+      if (activeCategoryRef.current !== targetCategory) {
+        return;
+      }
+
+      setIsOfflineFallback(Boolean(result.isOfflineFallback));
+
+      setWallpapers(prev => {
+        if (replace) {
+          return result.items;
+        }
+        const existingIds = new Set(prev.map(item => item.id));
+        const uniqueNext = result.items.filter(
+          item => !existingIds.has(item.id),
+        );
+        return [...prev, ...uniqueNext];
+      });
+
+      setHasMore(!result.isOfflineFallback && result.items.length >= 6);
+      setPage(targetPage);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    activeCategoryRef.current = selectedCategory;
+    let isCancelled = false;
+
+    const bootstrap = async () => {
+      setLoadingInitial(true);
+      setHasMore(true);
+      await loadFeed({
+        targetCategory: selectedCategory,
+        targetPage: 1,
+        replace: true,
+      });
+      if (!isCancelled) {
+        setLoadingInitial(false);
+      }
+    };
+
+    bootstrap();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedCategory, loadFeed]);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadFeed({
+      targetCategory: selectedCategory,
+      targetPage: 1,
+      replace: true,
+    });
+    setRefreshing(false);
+  }, [selectedCategory, loadFeed]);
+
+  const handleEndReached = useCallback(async () => {
+    if (loadingInitial || loadingMore || refreshing || !hasMore) {
+      return;
     }
-    return MOCK_WALLPAPERS.filter(item =>
-      item.metadata.categories.includes(selectedCategory),
-    );
-  }, [selectedCategory]);
+    setLoadingMore(true);
+    await loadFeed({
+      targetCategory: selectedCategory,
+      targetPage: page + 1,
+      replace: false,
+    });
+    setLoadingMore(false);
+  }, [
+    loadingInitial,
+    loadingMore,
+    refreshing,
+    hasMore,
+    selectedCategory,
+    page,
+    loadFeed,
+  ]);
 
   const updateScrollTopVisibility = visible => {
     setShowScrollTop(prev => {
@@ -128,6 +207,26 @@ export function DiscoverScreen({ navigation }) {
         style={{ marginBottom: theme.spacing.lg }}
       />
 
+      {isOfflineFallback && (
+        <GlassCard
+          variant="glass"
+          padding="sm"
+          style={{ marginBottom: theme.spacing.md }}
+        >
+          <View style={styles.badgeRow}>
+            <WifiOff size={14} color={theme.colors.warning} />
+            <AppText
+              variant="caption"
+              color="warning"
+              style={{ marginLeft: 8, flex: 1 }}
+            >
+              Offline catalog active — start Cloudflare API (`wrangler dev`) for
+              live feeds.
+            </AppText>
+          </View>
+        </GlassCard>
+      )}
+
       <GlassCard
         variant="glass"
         elevated
@@ -169,23 +268,47 @@ export function DiscoverScreen({ navigation }) {
       </GlassCard>
 
       <SectionHeader
-        title="Curated Feed"
-        subtitle={`${filteredWallpapers.length} high-resolution photographs`}
+        title={isOfflineFallback ? 'Curated Offline Feed' : 'Live Curated Feed'}
+        subtitle={`${wallpapers.length} high-resolution photographs`}
       />
+
+      {loadingInitial && <WallpaperGridSkeleton count={6} />}
     </View>
   );
+
+  const renderFooter = () => {
+    if (!loadingMore) {
+      return null;
+    }
+    return (
+      <View style={styles.footerLoader}>
+        <ActivityIndicator size="small" color={theme.colors.primary} />
+      </View>
+    );
+  };
 
   return (
     <ScreenContainer>
       <FlatList
         ref={listRef}
-        data={filteredWallpapers}
+        data={loadingInitial ? [] : wallpapers}
         keyExtractor={item => item.id}
         numColumns={2}
         showsVerticalScrollIndicator={false}
         onScroll={handleScroll}
         scrollEventThrottle={16}
+        onEndReached={handleEndReached}
+        onEndReachedThreshold={0.45}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={theme.colors.primary}
+            colors={[theme.colors.primary]}
+          />
+        }
         ListHeaderComponent={renderHeader}
+        ListFooterComponent={renderFooter}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
@@ -194,7 +317,7 @@ export function DiscoverScreen({ navigation }) {
           <WallpaperCard
             wallpaper={item}
             isFavorite={isFavorite(item.id)}
-            onToggleFavorite={toggleFavorite}
+            onToggleFavorite={() => toggleFavorite(item)}
             onPress={openDetails}
             style={styles.gridItem}
           />
@@ -256,6 +379,10 @@ const styles = StyleSheet.create({
   },
   gridItem: {
     width: '48.2%',
+  },
+  footerLoader: {
+    paddingVertical: 18,
+    alignItems: 'center',
   },
   scrollTopWrapper: {
     position: 'absolute',

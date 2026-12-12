@@ -1,14 +1,21 @@
-import React, { useMemo, useState } from 'react';
-import { View, FlatList, StyleSheet } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  View,
+  FlatList,
+  ScrollView,
+  Pressable,
+  ActivityIndicator,
+  StyleSheet,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Search as SearchIcon } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import {
-  IMAGE_PROVIDERS,
   WALLPAPER_CATEGORIES,
+  WALLPAPER_PROVIDERS,
 } from '../../../utils/constants';
-import { MOCK_WALLPAPERS } from '../../../services/mockWallpapers';
+import { searchRemoteWallpapers } from '../../../services/wallpaperApi';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -18,145 +25,241 @@ import {
   SearchInput,
   CategoryPillList,
   WallpaperCard,
+  WallpaperGridSkeleton,
 } from '../../../components';
+
+const PAGE_SIZE = 20;
 
 export function SearchScreen({ navigation }) {
   const { theme } = useTheme();
-  const { isFavorite = () => false, toggleFavorite = () => {} } =
-    useFavorites();
+  const { isFavorite, toggleFavorite } = useFavorites();
   const insets = useSafeAreaInsets();
 
   const [query, setQuery] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState('all');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [selectedProvider, setSelectedProvider] = useState('all');
 
-  const handleQueryChange = value => {
-    if (typeof value === 'string') {
-      setQuery(value);
-    } else if (value?.nativeEvent?.text !== undefined) {
-      setQuery(value.nativeEvent.text);
-    } else {
-      setQuery('');
+  const [results, setResults] = useState([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query.trim());
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const hasActiveFilter =
+    Boolean(debouncedQuery) ||
+    selectedCategory !== 'all' ||
+    selectedProvider !== 'all';
+
+  const runSearch = useCallback(
+    async ({ targetPage = 1, replace = true } = {}) => {
+      if (!hasActiveFilter) {
+        setResults([]);
+        setHasMore(false);
+        return;
+      }
+
+      const seq = ++requestSeqRef.current;
+      if (replace) {
+        setLoading(true);
+      } else {
+        setLoadingMore(true);
+      }
+
+      const response = await searchRemoteWallpapers({
+        query: debouncedQuery || selectedCategory,
+        category: selectedCategory,
+        provider: selectedProvider,
+        page: targetPage,
+        pageSize: PAGE_SIZE,
+      });
+
+      if (seq !== requestSeqRef.current) {
+        return;
+      }
+
+      setResults(prev => {
+        if (replace) {
+          return response.items;
+        }
+        const existingIds = new Set(prev.map(item => item.id));
+        const uniqueNext = response.items.filter(
+          item => !existingIds.has(item.id),
+        );
+        return [...prev, ...uniqueNext];
+      });
+
+      setPage(targetPage);
+      setHasMore(!response.isOfflineFallback && response.items.length >= 6);
+      setLoading(false);
+      setLoadingMore(false);
+    },
+    [hasActiveFilter, debouncedQuery, selectedCategory, selectedProvider],
+  );
+
+  useEffect(() => {
+    runSearch({ targetPage: 1, replace: true });
+  }, [runSearch]);
+
+  const handleEndReached = () => {
+    if (loading || loadingMore || !hasMore) {
+      return;
     }
+    runSearch({ targetPage: page + 1, replace: false });
   };
-
-  const results = useMemo(() => {
-    const normalizedQuery =
-      typeof query === 'string' ? query.trim().toLowerCase() : '';
-
-    return MOCK_WALLPAPERS.filter(item => {
-      if (
-        selectedProvider !== 'all' &&
-        item.source.provider !== selectedProvider
-      ) {
-        return false;
-      }
-
-      if (
-        selectedCategory !== 'all' &&
-        !item.metadata.categories.includes(selectedCategory)
-      ) {
-        return false;
-      }
-
-      if (!normalizedQuery) {
-        return true;
-      }
-
-      const haystack = [
-        item.metadata.title,
-        item.source.photographer,
-        item.source.provider,
-        ...item.metadata.tags,
-        ...item.metadata.categories,
-      ]
-        .join(' ')
-        .toLowerCase();
-
-      return haystack.includes(normalizedQuery);
-    });
-  }, [query, selectedProvider, selectedCategory]);
 
   const openDetails = wallpaper => {
     navigation.navigate('WallpaperDetails', { wallpaper });
   };
 
-  // FIX: Store header as a JSX element rather than an inline render function
-  // so FlatList updates it in place instead of unmounting SearchInput on every keystroke.
-  const headerElement = (
+  const renderHeader = () => (
     <View>
-      <ScreenHeader subtitle="Multi-Provider Catalog" title="Search" />
+      <ScreenHeader subtitle="Multi-Source Index" title="Search" />
 
       <SearchInput
         value={query}
-        onChangeText={handleQueryChange}
+        onChangeText={setQuery}
         placeholder="Mountains, astrophotography, architecture..."
         style={{ marginBottom: theme.spacing.md }}
-      />
-
-      <CategoryPillList
-        categories={IMAGE_PROVIDERS}
-        selectedId={selectedProvider}
-        onSelect={setSelectedProvider}
-        style={{ marginBottom: theme.spacing.sm }}
       />
 
       <CategoryPillList
         categories={WALLPAPER_CATEGORIES}
         selectedId={selectedCategory}
         onSelect={setSelectedCategory}
-        style={{ marginBottom: theme.spacing.lg }}
+        style={{ marginBottom: theme.spacing.md }}
       />
 
-      <SectionHeader
-        title="Results"
-        subtitle={`${results.length} matching wallpapers`}
-      />
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.providerRow}
+        style={{ marginBottom: theme.spacing.lg }}
+      >
+        {WALLPAPER_PROVIDERS.map(provider => {
+          const isSelected = provider.id === selectedProvider;
+          return (
+            <Pressable
+              key={provider.id}
+              onPress={() => setSelectedProvider(provider.id)}
+              style={[
+                styles.providerChip,
+                {
+                  backgroundColor: isSelected
+                    ? theme.colors.surfaceElevated
+                    : theme.colors.glass,
+                  borderColor: isSelected
+                    ? theme.colors.primary
+                    : theme.colors.glassBorder,
+                  borderRadius: theme.radius.md,
+                },
+              ]}
+            >
+              <AppText
+                variant="label"
+                color={isSelected ? 'primary' : 'textSecondary'}
+                style={{ fontSize: 11 }}
+              >
+                {provider.label}
+              </AppText>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {hasActiveFilter && (
+        <SectionHeader
+          title="Results"
+          subtitle={
+            loading
+              ? 'Searching providers...'
+              : `${results.length} matching photographs`
+          }
+        />
+      )}
+
+      {hasActiveFilter && loading && <WallpaperGridSkeleton count={6} />}
     </View>
   );
 
-  const renderEmpty = () => (
-    <GlassCard
-      variant="glass"
-      padding="xl"
-      style={{ marginTop: theme.spacing.md, alignItems: 'center' }}
-    >
-      <View
-        style={[
-          styles.emptyIconWrap,
-          {
-            backgroundColor: theme.colors.surfaceElevated,
-            borderRadius: theme.radius.full,
-            marginBottom: theme.spacing.md,
-          },
-        ]}
-      >
-        <SearchIcon size={22} color={theme.colors.primary} />
-      </View>
-      <AppText variant="subheading" align="center">
-        No matching photographs
-      </AppText>
-      <AppText
-        variant="caption"
-        align="center"
+  const renderEmpty = () => {
+    if (loading) {
+      return null;
+    }
+
+    return (
+      <GlassCard
+        variant="glass"
+        padding="xl"
         style={{ marginTop: theme.spacing.xs }}
       >
-        Try clearing a provider or category filter or searching another keyword.
-      </AppText>
-    </GlassCard>
-  );
+        <View style={styles.emptyContent}>
+          <View
+            style={[
+              styles.iconCircle,
+              {
+                backgroundColor: theme.colors.surfaceElevated,
+                borderRadius: theme.radius.full,
+                marginBottom: theme.spacing.md,
+              },
+            ]}
+          >
+            <SearchIcon size={22} color={theme.colors.primary} />
+          </View>
+
+          <AppText variant="subheading" align="center">
+            {hasActiveFilter
+              ? 'No matching wallpapers found'
+              : 'Search across verified photography APIs'}
+          </AppText>
+
+          <AppText
+            variant="caption"
+            align="center"
+            style={{ marginTop: theme.spacing.xs }}
+          >
+            {hasActiveFilter
+              ? 'Try clearing filters or broadening your search term.'
+              : 'Filter by category, source provider, or enter a subject above.'}
+          </AppText>
+        </View>
+      </GlassCard>
+    );
+  };
+
+  const renderFooter = () => {
+    if (!loadingMore) {
+      return null;
+    }
+    return (
+      <View style={styles.footerLoader}>
+        <ActivityIndicator size="small" color={theme.colors.primary} />
+      </View>
+    );
+  };
 
   return (
     <ScreenContainer>
       <FlatList
-        data={results}
+        data={hasActiveFilter && !loading ? results : []}
         keyExtractor={item => item.id}
         numColumns={2}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        // FIX: Pass JSX element directly instead of `renderHeader` function
-        ListHeaderComponent={headerElement}
+        onEndReached={handleEndReached}
+        onEndReachedThreshold={0.45}
+        ListHeaderComponent={renderHeader}
         ListEmptyComponent={renderEmpty}
+        ListFooterComponent={renderFooter}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
@@ -165,7 +268,7 @@ export function SearchScreen({ navigation }) {
           <WallpaperCard
             wallpaper={item}
             isFavorite={isFavorite(item.id)}
-            onToggleFavorite={toggleFavorite}
+            onToggleFavorite={() => toggleFavorite(item)}
             onPress={openDetails}
             style={styles.gridItem}
           />
@@ -176,6 +279,15 @@ export function SearchScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
+  providerRow: {
+    gap: 8,
+    paddingRight: 16,
+  },
+  providerChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderWidth: 1,
+  },
   columnWrapper: {
     justifyContent: 'space-between',
     marginBottom: 12,
@@ -183,10 +295,17 @@ const styles = StyleSheet.create({
   gridItem: {
     width: '48.2%',
   },
-  emptyIconWrap: {
+  emptyContent: {
+    alignItems: 'center',
+  },
+  iconCircle: {
     width: 52,
     height: 52,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  footerLoader: {
+    paddingVertical: 18,
+    alignItems: 'center',
   },
 });
