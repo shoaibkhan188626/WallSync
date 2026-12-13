@@ -67,7 +67,9 @@ const TARGET_OPTIONS = [
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
-
+const IMAGE_HEADERS = {
+  'User-Agent': 'WallSync-Android/1.0 (https://github.com/wallsync; contact@wallsync.app)',
+};
 function getTouchDistance(touches) {
   if (!touches || touches.length < 2) {
     return 0;
@@ -340,7 +342,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
       >
         {Boolean(source.previewUrl) && (
           <Image
-            source={{ uri: source.previewUrl }}
+            source={{ uri: source.previewUrl,headers:IMAGE_HEADERS }}
             resizeMode="cover"
             onError={e => {
               setStatusTone('danger');
@@ -354,7 +356,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
         {Boolean(source.originalUrl) && !fullFailed && (
           <Image
-            source={{ uri: source.originalUrl }}
+            source={{ uri: source.originalUrl,headers:IMAGE_HEADERS }}
             resizeMode="cover"
             onLoad={() => setFullLoaded(true)}
             onError={() => setFullFailed(true)}

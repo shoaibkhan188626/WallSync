@@ -10,7 +10,7 @@ export const WALLPAPER_CATEGORIES = [
   { id: 'abstract', label: 'Abstract' },
 ];
 
-export const IMAGE_PROVIDERS = [
+export const WALLPAPER_PROVIDERS = [
   { id: 'all', label: 'All Sources' },
   { id: 'nasa', label: 'NASA' },
   { id: 'openverse', label: 'Openverse' },

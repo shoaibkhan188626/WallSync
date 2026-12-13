@@ -2,22 +2,19 @@ import { apiRequest } from './apiClient';
 import { MOCK_WALLPAPERS } from './mockWallpapers';
 
 function filterMockCatalog({ category = 'all', provider = 'all', query = '' }) {
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const normalizedQuery = query.trim().toLowerCase();
 
   return MOCK_WALLPAPERS.filter(item => {
     if (provider !== 'all' && item.source.provider !== provider) {
       return false;
     }
-
     if (category !== 'all' && !item.metadata.categories.includes(category)) {
       return false;
     }
-
     if (!normalizedQuery) {
       return true;
     }
-
-    const heystack = [
+    const haystack = [
       item.metadata.title,
       item.source.photographer,
       item.source.provider,
@@ -27,7 +24,7 @@ function filterMockCatalog({ category = 'all', provider = 'all', query = '' }) {
       .join(' ')
       .toLowerCase();
 
-    return heystack.includes(normalizedQuery);
+    return haystack.includes(normalizedQuery);
   });
 }
 
@@ -46,8 +43,20 @@ export async function fetchDiscoverWallpapers({
     });
 
     const response = await apiRequest(`/v1/discover?${params.toString()}`);
+    const liveItems = response.data || [];
+
+    if (liveItems.length === 0 && page === 1) {
+      const fallbackItems = filterMockCatalog({ category, provider });
+      return {
+        items: fallbackItems,
+        meta: { count: fallbackItems.length, page },
+        isOfflineFallback: true,
+        warning: 'Upstream providers returned empty — showing curated catalog.',
+      };
+    }
+
     return {
-      items: response.data || [],
+      items: liveItems,
       meta: response.meta || {},
       isOfflineFallback: false,
     };
@@ -80,14 +89,25 @@ export async function searchRemoteWallpapers({
     });
 
     const response = await apiRequest(`/v1/search?${params.toString()}`);
+    const liveItems = response.data || [];
+
+    if (liveItems.length === 0 && page === 1) {
+      const fallbackItems = filterMockCatalog({ category, provider, query });
+      return {
+        items: fallbackItems,
+        meta: { count: fallbackItems.length, page },
+        isOfflineFallback: true,
+      };
+    }
+
     return {
-      items: response.data || [],
+      items: liveItems,
       meta: response.meta || {},
       isOfflineFallback: false,
     };
   } catch (error) {
     const fallbackItems =
-      page === 1 ? filterMockCatalog({ category, provider, page }) : [];
+      page === 1 ? filterMockCatalog({ category, provider, query }) : [];
     return {
       items: fallbackItems,
       meta: { count: fallbackItems.length, page },

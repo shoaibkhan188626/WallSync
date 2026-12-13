@@ -14,6 +14,7 @@ import { useFavorites } from '../../../hooks/useFavorites';
 import {
   WALLPAPER_CATEGORIES,
   WALLPAPER_PROVIDERS,
+  
 } from '../../../utils/constants';
 import { searchRemoteWallpapers } from '../../../services/wallpaperApi';
 import {

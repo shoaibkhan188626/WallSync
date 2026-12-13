@@ -21,8 +21,10 @@ export function GlassCard({
     elevated: theme.colors.surfaceElevated,
   };
 
-  const resolvePadding =
-    typeof padding === 'number' ? padding : theme.spacing.md;
+  const resolvedPadding =
+    typeof padding === 'number'
+      ? padding
+      : theme.spacing[padding] ?? theme.spacing.md;
 
   const resolvedRadius =
     typeof radius === 'number'
@@ -30,17 +32,17 @@ export function GlassCard({
       : theme.radius[radius] ?? theme.radius.lg;
 
   const containerStyle = [
-    StyleSheet.card,
+    styles.card,
     {
       backgroundColor: backgroundMap[variant] || theme.colors.glass,
       borderColor: theme.colors.glassBorder,
-      borderRadius: resolvePadding,
+      borderRadius: resolvedRadius,
     },
     elevated && theme.shadows.md,
     style,
   ];
 
-  const innerStyle = [{ padding: resolvePadding }, contentStyle];
+  const innerStyle = [{ padding: resolvedPadding }, contentStyle];
 
   if (onPress) {
     return (
@@ -49,13 +51,13 @@ export function GlassCard({
         style={({ pressed }) => [containerStyle, pressed && styles.pressed]}
         {...rest}
       >
-        <View style={innerStyle}>{children} </View>
+        <View style={innerStyle}>{children}</View>
       </Pressable>
     );
   }
 
   return (
-    <View style={containerStyle}>
+    <View style={containerStyle} {...rest}>
       <View style={innerStyle}>{children}</View>
     </View>
   );
