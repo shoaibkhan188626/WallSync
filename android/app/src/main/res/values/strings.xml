@@ -18,4 +18,9 @@
     <string name="widget_rotate_description">Change wallpaper now</string>
     <string name="widget_open_description">Open WallSync</string>
     <string name="widget_content_description">WallSync widget. %1$s. Tap to change wallpaper now.</string>
+    <string name="tile_label">Rotate wallpaper</string>
+    <string name="tile_subtitle">WallSync</string>
+    <string name="tile_subtitle_setup">Tap to set up</string>
+    <string name="tile_description">Rotate wallpaper now with WallSync</string>
+    <string name="tile_description_setup">Set up WallSync auto-rotation</string>
 </resources>

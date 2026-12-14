@@ -4,9 +4,6 @@ import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.facebook.react.bridge.Arguments
@@ -37,13 +34,9 @@ class WallSyncAutomationModule(
       val intervalHours = payload.optInt("intervalHours", 24)
         .let { if (it in intArrayOf(1, 6, 12, 24)) it else 24 }
       val constraints = Constraints.Builder()
-        .setRequiredNetworkType(
-          if (payload.optBoolean("wifiOnly", false)) {
-            NetworkType.UNMETERED
-          } else {
-            NetworkType.CONNECTED
-          }
-        )
+        // Phase C: vault file:// candidates make the schedule
+        // network-free unless the user explicitly asked for Wi-Fi only.
+        .setRequiredNetworkType(RotationRequests.periodicNetworkType(payload))
         .setRequiresCharging(payload.optBoolean("chargingOnly", false))
         .build()
       val request = PeriodicWorkRequestBuilder<WallpaperRotationWorker>(
@@ -77,17 +70,12 @@ class WallSyncAutomationModule(
     try {
       JSONObject(payloadJson) // validate before storing
       AutomationStore.storePayload(reactApplicationContext, payloadJson)
-      // Rotate Now is an explicit user action: require connectivity only,
-      // ignoring the periodic Wi-Fi/charging constraints.
-      val request = OneTimeWorkRequestBuilder<WallpaperRotationWorker>()
-        .setConstraints(
-          Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        )
-        .addTag(TAG)
-        .build()
-      WorkManager.getInstance(reactApplicationContext).enqueueUniqueWork(
-        UNIQUE_ONCE, ExistingWorkPolicy.REPLACE, request
-      )
+      // Explicit user action: ignore periodic Wi-Fi/charging
+      // constraints; shared enqueue path with widget + QS tile.
+      if (!RotationRequests.enqueueRotateNow(reactApplicationContext)) {
+        promise.reject("AUTOMATION_FAILED", "No wallpapers available for rotation.")
+        return
+      }
       promise.resolve(true)
     } catch (e: Throwable) {
       promise.reject("AUTOMATION_FAILED", e.message ?: "Unable to rotate now.", e)
@@ -123,8 +111,7 @@ class WallSyncAutomationModule(
   }
 
   private companion object {
-    const val TAG = "wallsync_rotation"
+    const val TAG = RotationRequests.TAG
     const val UNIQUE_PERIODIC = "wallsync_rotation_periodic"
-    const val UNIQUE_ONCE = "wallsync_rotation_once"
   }
 }

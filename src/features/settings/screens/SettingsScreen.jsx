@@ -4,6 +4,7 @@ import { Moon, Sun, Smartphone, ShieldCheck, Scale, ChevronRight } from 'lucide-
 import { useTheme } from '../../../hooks/useTheme';
 import { AutomationPanel } from '../../automation/components/AutomationPanel';
 import { HistoryPanel } from '../../history/components/HistoryPanel';
+import { VaultPanel } from '../../vault/components/VaultPanel';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -72,6 +73,15 @@ export function SettingsScreen({ navigation }) {
       />
 
       <AutomationPanel />
+
+      <Divider spacing="xl" />
+
+      <SectionHeader
+        title="Offline Vault"
+        subtitle="Favourite originals stored on this device for network-free rotation"
+      />
+
+      <VaultPanel />
 
       <Divider spacing="xl" />
 

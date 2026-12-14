@@ -1,6 +1,8 @@
 package com.wallsync.wallpaper
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONArray
@@ -79,10 +81,13 @@ class WallpaperRotationWorker(
     val sourceType = payload.optString("sourceType", "favourites")
     val snapshotUrls = jsonArrayToUrls(payload.optJSONArray("snapshotUrls"))
 
-    val candidates = if (sourceType == "category") {
-      fetchLiveCategoryUrls(payload).ifEmpty { snapshotUrls }
-    } else {
-      snapshotUrls
+    val online = isOnline(applicationContext)
+    val candidates = when {
+      // Phase C: offline (e.g. airplane mode) rotation uses vault
+      // file:// candidates only — remote URLs would just fail.
+      !online -> snapshotUrls.filter { it.startsWith("file://") }
+      sourceType == "category" -> fetchLiveCategoryUrls(payload).ifEmpty { snapshotUrls }
+      else -> snapshotUrls
     }
 
     if (candidates.isEmpty()) {
@@ -133,6 +138,19 @@ class WallpaperRotationWorker(
         applicationContext, lastIndex, lastUrl, e.message ?: "Rotation failed."
       )
       Result.failure()
+    }
+  }
+
+  private fun isOnline(context: Context): Boolean {
+    return try {
+      val manager =
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+      val network = manager.activeNetwork ?: return false
+      val capabilities = manager.getNetworkCapabilities(network) ?: return false
+      capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) {
+      // Unknown connectivity: behave as before and let downloads decide.
+      true
     }
   }
 
