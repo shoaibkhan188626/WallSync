@@ -35,6 +35,8 @@ import {
   SlidersHorizontal,
   ExternalLink,
   Share2,
+  Eye,
+  Home,
 } from 'lucide-react-native';
 import Svg, { Defs, RadialGradient, Stop, Rect } from 'react-native-svg';
 import { useTheme } from '../../../hooks/useTheme';
@@ -52,6 +54,8 @@ import {
 } from '../../../utils/customization';
 import { CollectionPickerModal } from '../../collections/components/CollectionPickerModal';
 import { SimilarWallpapersRail } from '../components/SimilarWallpapersRail';
+import { LockScreenPreview } from '../components/LockScreenPreview';
+import { nextPreviewMode } from '../../../utils/lockPreview';
 import { recordApply } from '../../../services/historyService';
 import { buildAttribution } from '../../../utils/attribution';
 import { shareWallpaper } from '../../../services/shareService';
@@ -122,6 +126,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [previewLoaded, setPreviewLoaded] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
+  // Phase D: 'off' | 'lock' | 'home' preview overlay. Purely visual;
+  // never feeds apply/download/crop state.
+  const [previewMode, setPreviewMode] = useState('off');
   const [isZoomed, setIsZoomed] = useState(false);
   const [showZoomHint, setShowZoomHint] = useState(false);
   const toastOpacity = useRef(new Animated.Value(0)).current;
@@ -562,14 +569,19 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         </Svg>
       )}
 
-      {/* Subtle Scrim (fades out when HUD is hidden) */}
+      {/* Phase D lock/home preview: above canvas + edits, below HUD,
+          pointer-transparent so pinch/pan keeps working. */}
+      <LockScreenPreview mode={previewMode} insets={insets} />
+
+      {/* Subtle Scrim (fades out when HUD is hidden; off in preview
+          so the mock lock screen is judged at real brightness) */}
       <Animated.View
         pointerEvents="none"
         style={[
           imageDimensions,
           {
             backgroundColor: 'rgba(0, 0, 0, 0.25)',
-            opacity: hudOpacity,
+            opacity: previewMode === 'off' ? hudOpacity : 0,
           },
         ]}
       />
@@ -616,6 +628,27 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             </View>
           )}
 
+          <IconButton
+            icon={
+              previewMode === 'lock' ? (
+                <Lock size={19} color="#F4F5F8" />
+              ) : previewMode === 'home' ? (
+                <Home size={19} color="#F4F5F8" />
+              ) : (
+                <Eye size={19} color="#F4F5F8" />
+              )
+            }
+            accessibilityLabel={
+              previewMode === 'off'
+                ? 'Show lock screen preview'
+                : previewMode === 'lock'
+                  ? 'Show home screen preview'
+                  : 'Hide screen preview'
+            }
+            accessibilityState={{ selected: previewMode !== 'off' }}
+            onPress={() => setPreviewMode(nextPreviewMode)}
+            style={styles.darkGlassBtn}
+          />
           <IconButton
             icon={<Share2 size={19} color="#F4F5F8" />}
             accessibilityLabel="Share wallpaper with attribution"
@@ -680,7 +713,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         </Animated.View>
       )}
 
-      {showZoomHint && hudVisible && (
+      {showZoomHint && hudVisible && previewMode === 'off' && (
         <Animated.View
           style={[
             styles.zoomHint,
@@ -717,8 +750,11 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
       {/* Bottom Details Sheet (fades out on wallpaper tap) */}
       <Animated.View
-        pointerEvents={hudVisible ? 'box-none' : 'none'}
-        style={[styles.bottomSheetWrap, { opacity: hudOpacity }]}
+        pointerEvents={hudVisible && previewMode === 'off' ? 'box-none' : 'none'}
+        style={[
+          styles.bottomSheetWrap,
+          { opacity: previewMode === 'off' ? hudOpacity : 0 },
+        ]}
       >
         <ScrollView
           showsVerticalScrollIndicator={false}

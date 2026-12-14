@@ -3,6 +3,7 @@ package com.wallsync.wallpaper
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.PowerManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONArray
@@ -10,6 +11,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Calendar
 
 /**
  * Phase 7 auto-rotation. WorkManager persists the schedule across process
@@ -21,6 +23,12 @@ import java.net.URLEncoder
  * discover endpoint using the apiBaseUrl from that payload (JS config is the
  * single source of truth — nothing is hardcoded here); on any failure it
  * falls back to the offline snapshot URLs in the payload.
+ *
+ * Phase D: time-aware rotation prefers dark candidates during the
+ * configured night window (live fetch asks the backend for tone=dark;
+ * local candidates use per-item luminance from the payload), and
+ * scheduled runs can pause while battery saver is on. Manual rotates
+ * (KEY_MANUAL input data, set by RotationRequests) always run.
  */
 internal object AutomationStore {
   const val PREFS_NAME = "wallsync_automation"
@@ -73,22 +81,59 @@ class WallpaperRotationWorker(
   params: WorkerParameters
 ) : Worker(appContext, params) {
 
+  private data class Candidate(val url: String, val luminance: Double?)
+
   override fun doWork(): Result {
     val payload = AutomationStore.readPayload(applicationContext)
       ?: return Result.failure()
 
     val target = payload.optString("target", "both")
     val sourceType = payload.optString("sourceType", "favourites")
-    val snapshotUrls = jsonArrayToUrls(payload.optJSONArray("snapshotUrls"))
+    val snapshotItems = jsonArrayToCandidates(payload.optJSONArray("snapshotItems"))
+      .ifEmpty {
+        jsonArrayToUrls(payload.optJSONArray("snapshotUrls"))
+          .map { Candidate(it, null) }
+      }
+
+    val prefs = applicationContext.getSharedPreferences(
+      AutomationStore.PREFS_NAME, Context.MODE_PRIVATE
+    )
+    val lastIndex = prefs.getInt(AutomationStore.KEY_LAST_INDEX, -1)
+    val lastUrl = prefs.getString(AutomationStore.KEY_LAST_URL, null)
+
+    // Phase D battery-saver pause: scheduled runs only. Manual
+    // Rotate Now / widget / tile taps always run.
+    val manual = inputData.getBoolean(KEY_MANUAL, false)
+    if (!manual && payload.optBoolean("pauseOnBatterySaver", false) &&
+      isBatterySaverOn(applicationContext)
+    ) {
+      AutomationStore.recordResult(
+        applicationContext, lastIndex, lastUrl,
+        "Paused: battery saver is on."
+      )
+      // Periodic work has exponential backoff (30m base); cap retries
+      // so a long battery-saver stretch waits for the next period
+      // instead of spinning.
+      return if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure()
+    }
+
+    val night = payload.optBoolean("timeAware", false) &&
+      RotationPicker.isNightHour(
+        Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+        payload.optInt("nightStartHour", 22),
+        payload.optInt("nightEndHour", 6)
+      )
 
     val online = isOnline(applicationContext)
-    val candidates = when {
+    val candidateItems = when {
       // Phase C: offline (e.g. airplane mode) rotation uses vault
       // file:// candidates only — remote URLs would just fail.
-      !online -> snapshotUrls.filter { it.startsWith("file://") }
-      sourceType == "category" -> fetchLiveCategoryUrls(payload).ifEmpty { snapshotUrls }
-      else -> snapshotUrls
+      !online -> snapshotItems.filter { it.url.startsWith("file://") }
+      sourceType == "category" ->
+        fetchLiveCategoryItems(payload, night).ifEmpty { snapshotItems }
+      else -> snapshotItems
     }
+    val candidates = candidateItems.map { it.url }
 
     if (candidates.isEmpty()) {
       AutomationStore.recordResult(
@@ -98,11 +143,6 @@ class WallpaperRotationWorker(
       return Result.failure()
     }
 
-    val prefs = applicationContext.getSharedPreferences(
-      AutomationStore.PREFS_NAME, Context.MODE_PRIVATE
-    )
-    val lastIndex = prefs.getInt(AutomationStore.KEY_LAST_INDEX, -1)
-    val lastUrl = prefs.getString(AutomationStore.KEY_LAST_URL, null)
     // Phase A modes; missing mode (older payload) = sequential, as before.
     val pick = RotationPicker.pick(
       mode = payload.optString("mode", "sequential"),
@@ -110,7 +150,9 @@ class WallpaperRotationWorker(
       lastIndex = lastIndex,
       lastUrl = lastUrl,
       bagJson = prefs.getString(AutomationStore.KEY_SHUFFLE_BAG, null),
-      signature = RotationPicker.sourceSignature(payload)
+      signature = RotationPicker.sourceSignature(payload),
+      preferDark = night,
+      luminanceByUrl = candidateItems.associate { it.url to it.luminance }
     ) ?: return Result.failure()
     val index = pick.index
     val url = pick.url
@@ -141,6 +183,36 @@ class WallpaperRotationWorker(
     }
   }
 
+  private fun isBatterySaverOn(context: Context): Boolean {
+    return try {
+      val manager =
+        context.getSystemService(Context.POWER_SERVICE) as PowerManager
+      manager.isPowerSaveMode
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun jsonArrayToCandidates(array: JSONArray?): List<Candidate> {
+    if (array == null) return emptyList()
+    val items = mutableListOf<Candidate>()
+    for (i in 0 until array.length()) {
+      val obj = array.optJSONObject(i) ?: continue
+      val url = obj.optString("url")
+      if ((url.startsWith("http://") || url.startsWith("https://") ||
+          url.startsWith("file://")) && items.none { it.url == url }
+      ) {
+        val luminance = if (obj.has("luminance") && !obj.isNull("luminance")) {
+          obj.optDouble("luminance").takeIf { it.isFinite() }
+        } else {
+          null
+        }
+        items.add(Candidate(url, luminance))
+      }
+    }
+    return items
+  }
+
   private fun isOnline(context: Context): Boolean {
     return try {
       val manager =
@@ -167,7 +239,7 @@ class WallpaperRotationWorker(
   }
 
   /** Best-effort live fetch; empty list means "use the offline snapshot". */
-  private fun fetchLiveCategoryUrls(payload: JSONObject): List<String> {
+  private fun fetchLiveCategoryItems(payload: JSONObject, night: Boolean): List<Candidate> {
     val apiBaseUrl = payload.optString("apiBaseUrl", "").trimEnd('/')
     if (!apiBaseUrl.startsWith("http") ||
       apiBaseUrl.contains("YOUR-WALLSYNC-API") ||
@@ -178,7 +250,12 @@ class WallpaperRotationWorker(
     val category = URLEncoder.encode(payload.optString("category", "nature"), "UTF-8")
     var connection: HttpURLConnection? = null
     return try {
-      val url = URL("$apiBaseUrl/v1/discover?category=$category&provider=all&page=1&pageSize=20")
+      // Phase D: at night ask the backend for dark wallpapers
+      // (tone contract from Phase B); daytime fetch is unchanged.
+      val tone = if (night) "&tone=dark" else ""
+      val url = URL(
+        "$apiBaseUrl/v1/discover?category=$category&provider=all&page=1&pageSize=20$tone"
+      )
       connection = (url.openConnection() as HttpURLConnection).apply {
         connectTimeout = 10_000
         readTimeout = 15_000
@@ -200,18 +277,23 @@ class WallpaperRotationWorker(
         out.toString()
       }
       val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
-      val urls = mutableListOf<String>()
+      val items = mutableListOf<Candidate>()
       for (i in 0 until data.length()) {
-        val source = data.optJSONObject(i)?.optJSONObject("source") ?: continue
+        val item = data.optJSONObject(i) ?: continue
+        val source = item.optJSONObject("source") ?: continue
         val imageUrl = source.optString("originalUrl")
           .ifBlank { source.optString("previewUrl") }
         if ((imageUrl.startsWith("http://") || imageUrl.startsWith("https://")) &&
-          !urls.contains(imageUrl)
+          items.none { it.url == imageUrl }
         ) {
-          urls.add(imageUrl)
+          val dominantColor = item.optJSONObject("metadata")
+            ?.optString("dominantColor")?.ifBlank { null }
+          items.add(
+            Candidate(imageUrl, RotationPicker.luminanceFromHex(dominantColor))
+          )
         }
       }
-      urls
+      items
     } catch (_: Exception) {
       emptyList()
     } finally {
@@ -219,8 +301,9 @@ class WallpaperRotationWorker(
     }
   }
 
-  private companion object {
-    const val MAX_RETRIES = 2
-    const val MAX_RESPONSE_BYTES = 1024 * 1024
+  companion object {
+    const val KEY_MANUAL = "manual"
+    private const val MAX_RETRIES = 2
+    private const val MAX_RESPONSE_BYTES = 1024 * 1024
   }
 }

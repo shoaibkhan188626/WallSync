@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Pressable, Switch, StyleSheet } from 'react-native';
-import { RefreshCw, Wifi, BatteryCharging } from 'lucide-react-native';
+import {
+  RefreshCw,
+  Wifi,
+  BatteryCharging,
+  Moon,
+  BatteryWarning,
+  Minus,
+  Plus,
+} from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { API_BASE_URL } from '../../../config/api';
@@ -9,6 +17,7 @@ import {
   AUTOMATION_INTERVALS_HOURS,
   AUTOMATION_MODE_OPTIONS,
   buildAutomationPayload,
+  formatHourLabel,
   normalizeAutomation,
   validateAutomation,
 } from '../../../utils/automation';
@@ -66,6 +75,36 @@ function ChipRow({ options, selectedKey, onSelect, theme }) {
           </Pressable>
         );
       })}
+    </View>
+  );
+}
+
+function HourStepper({ label, hour, onChange, theme }) {
+  const step = delta => onChange((hour + delta + 24) % 24);
+  return (
+    <View style={styles.hourStepper}>
+      <AppText variant="caption" style={styles.flex1}>
+        {label}
+      </AppText>
+      <Pressable
+        onPress={() => step(-1)}
+        accessibilityRole="button"
+        accessibilityLabel={`${label} one hour earlier`}
+        style={[styles.stepBtn, { borderColor: theme.colors.glassBorder }]}
+      >
+        <Minus size={15} color={theme.colors.text} />
+      </Pressable>
+      <AppText variant="caption" weight="semibold" style={styles.hourValue}>
+        {formatHourLabel(hour)}
+      </AppText>
+      <Pressable
+        onPress={() => step(1)}
+        accessibilityRole="button"
+        accessibilityLabel={`${label} one hour later`}
+        style={[styles.stepBtn, { borderColor: theme.colors.glassBorder }]}
+      >
+        <Plus size={15} color={theme.colors.text} />
+      </Pressable>
     </View>
   );
 }
@@ -286,6 +325,56 @@ export function AutomationPanel() {
 
       <Divider spacing="md" />
       <View style={styles.row}>
+        <Moon size={17} color={theme.colors.textSecondary} />
+        <View style={styles.rowText}>
+          <AppText variant="caption">Time-aware (dark at night)</AppText>
+          <AppText variant="caption" color="textSecondary">
+            {config.timeAware
+              ? `Prefers dark wallpapers ${formatHourLabel(config.nightStartHour)}–${formatHourLabel(config.nightEndHour)}. Falls back to any wallpaper if none are dark.`
+              : 'Prefer dark wallpapers during night hours.'}
+          </AppText>
+        </View>
+        <Switch
+          value={config.timeAware}
+          onValueChange={timeAware => applyConfig({ ...config, timeAware })}
+          accessibilityLabel="Time-aware rotation"
+        />
+      </View>
+      {config.timeAware && (
+        <View style={{ marginTop: theme.spacing.sm }}>
+          <HourStepper
+            theme={theme}
+            label="Night starts"
+            hour={config.nightStartHour}
+            onChange={nightStartHour => applyConfig({ ...config, nightStartHour })}
+          />
+          <HourStepper
+            theme={theme}
+            label="Night ends"
+            hour={config.nightEndHour}
+            onChange={nightEndHour => applyConfig({ ...config, nightEndHour })}
+          />
+        </View>
+      )}
+      <View style={[styles.row, { marginTop: theme.spacing.sm }]}>
+        <BatteryWarning size={17} color={theme.colors.textSecondary} />
+        <View style={styles.rowText}>
+          <AppText variant="caption">Pause on battery saver</AppText>
+          <AppText variant="caption" color="textSecondary">
+            Scheduled rotation waits; Rotate Now, widget and tile still work.
+          </AppText>
+        </View>
+        <Switch
+          value={config.pauseOnBatterySaver}
+          onValueChange={pauseOnBatterySaver =>
+            applyConfig({ ...config, pauseOnBatterySaver })
+          }
+          accessibilityLabel="Pause rotation on battery saver"
+        />
+      </View>
+
+      <Divider spacing="md" />
+      <View style={styles.row}>
         <Wifi size={17} color={theme.colors.textSecondary} />
         <AppText variant="caption" style={{ flex: 1, marginLeft: theme.spacing.sm }}>
           Wi-Fi only (unmetered network)
@@ -346,4 +435,21 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   sectionLabel: { marginTop: 16 },
+  hourStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 6,
+  },
+  stepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hourValue: { minWidth: 48, textAlign: 'center' },
+  flex1: { flex: 1 },
+  rowText: { flex: 1, marginLeft: 12 },
 });

@@ -6,6 +6,7 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.workDataOf
 import androidx.work.WorkManager
 import com.wallsync.MainActivity
 import org.json.JSONObject
@@ -57,6 +58,9 @@ internal object RotationRequests {
     if (!hasUsableSource(payload)) return false
     val builder = OneTimeWorkRequestBuilder<WallpaperRotationWorker>()
       .addTag(TAG)
+      // Explicit user tap (Settings/widget/tile): worker must not
+      // apply the battery-saver pause to manual rotations.
+      .setInputData(workDataOf(WallpaperRotationWorker.KEY_MANUAL to true))
     if (!hasLocalCandidate(payload!!)) {
       builder.setConstraints(
         Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()

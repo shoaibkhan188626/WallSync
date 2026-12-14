@@ -40,9 +40,28 @@ export const DEFAULT_AUTOMATION = Object.freeze({
   wifiOnly: false,
   chargingOnly: false,
   mode: 'sequential',
+  // Phase D time-aware rotation. Default off: existing configs keep
+  // behaving exactly as before until the user opts in.
+  timeAware: false,
+  nightStartHour: 22,
+  nightEndHour: 6,
+  // Independent of timeAware (battery saver is about power, not time
+  // of day) and default off for the same upgrade-safety reason.
+  // Manual Rotate Now / widget / tile always bypass it (native side).
+  pauseOnBatterySaver: false,
 });
 
 const CATEGORY_IDS = WALLPAPER_CATEGORIES.map(c => c.id);
+
+function normalizeHour(value, fallback) {
+  const hour = Number(value);
+  return Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : fallback;
+}
+
+export function formatHourLabel(hour) {
+  const normalized = normalizeHour(hour, 0);
+  return `${String(normalized).padStart(2, '0')}:00`;
+}
 
 export function normalizeAutomation(config = {}) {
   const source = config && typeof config === 'object' ? config : {};
@@ -75,6 +94,13 @@ export function normalizeAutomation(config = {}) {
     mode: AUTOMATION_MODES.includes(String(source.mode || '').toLowerCase())
       ? String(source.mode).toLowerCase()
       : DEFAULT_AUTOMATION.mode,
+    timeAware: Boolean(source.timeAware),
+    nightStartHour: normalizeHour(
+      source.nightStartHour,
+      DEFAULT_AUTOMATION.nightStartHour,
+    ),
+    nightEndHour: normalizeHour(source.nightEndHour, DEFAULT_AUTOMATION.nightEndHour),
+    pauseOnBatterySaver: Boolean(source.pauseOnBatterySaver),
   };
 }
 
@@ -83,11 +109,92 @@ export function wallpaperImageUrl(wallpaper) {
   return typeof url === 'string' && /^(https?|file):\/\//i.test(url) ? url : null;
 }
 
+// ---------------------------------------------------------------------------
+// Phase D time-aware helpers. Mirrored in Kotlin (RotationPicker.kt /
+// WallpaperRotationWorker.kt) — keep the two in sync.
+// ---------------------------------------------------------------------------
+
+// Same "dark" threshold the backend tone filter uses (Phase B), so a
+// wallpaper the feed calls dark is dark for rotation too.
+export const DARK_LUMINANCE_MAX = 0.15;
+
+/**
+ * WCAG relative luminance (0..1) from a #RGB / #RRGGBB hex colour.
+ * Returns null for anything unparseable — unknown stays unknown, the
+ * caller must never treat null as dark or bright.
+ */
+export function luminanceFromHex(hex) {
+  if (typeof hex !== 'string') {
+    return null;
+  }
+  let digits = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(digits)) {
+    digits = digits.split('').map(ch => ch + ch).join('');
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(digits)) {
+    return null;
+  }
+  const channel = offset => {
+    const srgb = parseInt(digits.slice(offset, offset + 2), 16) / 255;
+    return srgb <= 0.03928 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+}
+
+export function isDarkLuminance(luminance) {
+  return (
+    typeof luminance === 'number' &&
+    Number.isFinite(luminance) &&
+    luminance <= DARK_LUMINANCE_MAX
+  );
+}
+
+/**
+ * Is `hour` (0-23) inside the night window [start, end)? Windows may
+ * wrap past midnight (22 -> 6). start === end is an empty window
+ * (never night), not a 24h night.
+ */
+export function isNightHour(hour, startHour, endHour) {
+  const h = normalizeHour(hour, -1);
+  const start = normalizeHour(startHour, -1);
+  const end = normalizeHour(endHour, -1);
+  if (h < 0 || start < 0 || end < 0 || start === end) {
+    return false;
+  }
+  return start < end ? h >= start && h < end : h >= start || h < end;
+}
+
+function luminanceLookup(luminanceByUrl, url) {
+  if (!luminanceByUrl) {
+    return null;
+  }
+  const value =
+    typeof luminanceByUrl.get === 'function'
+      ? luminanceByUrl.get(url)
+      : luminanceByUrl[url];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Dark subset of candidates, or the full set when nothing is known
+ * dark. Rotation must never fail just because nothing is dark, and
+ * unknown-luminance items are neutral: they only rotate at night via
+ * this fallback, never by being assumed dark.
+ */
+export function preferDarkCandidates(candidates, luminanceByUrl) {
+  const pool = [...new Set(candidates || [])];
+  const dark = pool.filter(url => isDarkLuminance(luminanceLookup(luminanceByUrl, url)));
+  return dark.length > 0 ? dark : pool;
+}
+
 // Offline snapshot: URLs the native worker can use without the API (and as a
 // fallback when a live category fetch fails). For 'category' there is no
 // local list, so the snapshot is whatever the caller passes as last-known
 // items for that category (may be empty — the worker then relies on the API).
-export function buildSnapshotUrls(
+// Phase D: each item also carries its known luminance (from the
+// backend's real-or-null dominantColor) so the worker can prefer dark
+// wallpapers at night without the API. Unknown colour -> null.
+export function buildSnapshotItems(
   config,
   {
     favoriteWallpapers = [],
@@ -109,20 +216,29 @@ export function buildSnapshotUrls(
   } else {
     items = categoryWallpapers;
   }
-  const urls = [];
+  const snapshot = [];
+  const seenUrls = new Set();
   for (const item of items) {
     // Phase C: prefer the offline vault copy so rotation works with no
     // network at all. Manifest only ever contains favourited items, so
     // a pruned/unfavourited wallpaper cannot leave a dangling file URL.
     const url = vaultFileUriFor(vaultManifest, item.id) || wallpaperImageUrl(item);
-    if (url && !urls.includes(url)) {
-      urls.push(url);
+    if (url && !seenUrls.has(url)) {
+      seenUrls.add(url);
+      snapshot.push({
+        url,
+        luminance: luminanceFromHex(item?.metadata?.dominantColor),
+      });
     }
-    if (urls.length >= MAX_SNAPSHOT_URLS) {
+    if (snapshot.length >= MAX_SNAPSHOT_URLS) {
       break;
     }
   }
-  return urls;
+  return snapshot;
+}
+
+export function buildSnapshotUrls(config, context = {}) {
+  return buildSnapshotItems(config, context).map(item => item.url);
 }
 
 export function isPlaceholderApiBaseUrl(apiBaseUrl) {
@@ -139,10 +255,14 @@ export function isPlaceholderApiBaseUrl(apiBaseUrl) {
 // (src/config/api.js) — native code never hardcodes it.
 export function buildAutomationPayload(config, context = {}) {
   const cfg = normalizeAutomation(config);
+  const snapshotItems = buildSnapshotItems(cfg, context);
   return {
     ...cfg,
     apiBaseUrl: typeof context.apiBaseUrl === 'string' ? context.apiBaseUrl : '',
-    snapshotUrls: buildSnapshotUrls(cfg, context),
+    // snapshotUrls kept for older native readers (widget); snapshotItems
+    // adds per-item luminance for Phase D night preference.
+    snapshotUrls: snapshotItems.map(item => item.url),
+    snapshotItems,
   };
 }
 
@@ -251,42 +371,69 @@ export function pickNextRotation({
   bag = null,
   signature = '',
   rng = Math.random,
+  // Phase D: at night, restrict the pool to known-dark candidates
+  // when any exist (preferDarkCandidates falls back to the full set).
+  preferDark = false,
+  luminanceByUrl = null,
 } = {}) {
-  const pool = [...new Set(candidates || [])];
-  if (pool.length === 0) {
+  const all = [...new Set(candidates || [])];
+  if (all.length === 0) {
     return { url: null, index: -1, bag };
   }
+  const pool = preferDark ? preferDarkCandidates(all, luminanceByUrl) : all;
+  // Night shuffle gets its own bag scope so day/night cycles don't
+  // consume each other's turns. Only when the dark subset actually
+  // restricted the pool — otherwise it is the same bag as daytime.
+  const bagSignature =
+    preferDark && pool.length < all.length ? `${signature}|dark` : signature;
   const normalizedMode = AUTOMATION_MODES.includes(mode) ? mode : 'sequential';
 
   if (normalizedMode === 'random') {
     const choices = pool.length > 1 ? pool.filter(url => url !== lastUrl) : pool;
     const url = choices[Math.min(choices.length - 1, Math.floor(rng() * choices.length))];
-    return { url, index: pool.indexOf(url), bag };
+    return { url, index: all.indexOf(url), bag };
   }
 
   if (normalizedMode === 'shuffle') {
-    let nextBag = reconcileShuffleBag(bag, pool, signature, rng);
+    let nextBag = reconcileShuffleBag(bag, pool, bagSignature, rng);
     if (nextBag.queue.length === 0) {
       const queue = shuffleUrls(pool, rng);
       // Fresh cycle must not open with the wallpaper already on screen.
       if (queue.length > 1 && queue[0] === lastUrl) {
         [queue[0], queue[1]] = [queue[1], queue[0]];
       }
-      nextBag = { signature, queue, seen: [] };
+      nextBag = { signature: bagSignature, queue, seen: [] };
     }
     const [url, ...rest] = nextBag.queue;
     return {
       url,
-      index: pool.indexOf(url),
-      bag: { signature, queue: rest, seen: [...nextBag.seen, url] },
+      index: all.indexOf(url),
+      bag: { signature: bagSignature, queue: rest, seen: [...nextBag.seen, url] },
     };
   }
 
   // Sequential: existing behaviour, including stepping past lastUrl when
-  // the candidate list changed under the stored index.
-  let index = nextRotationIndex(pool.length, lastIndex);
-  if (pool.length > 1 && pool[index] === lastUrl) {
-    index = (index + 1) % pool.length;
+  // the candidate list changed under the stored index. With a dark
+  // subset, advance within the subset: after lastUrl if it is in the
+  // subset, else the first subset item after the stored position.
+  if (pool.length === all.length) {
+    let index = nextRotationIndex(pool.length, lastIndex);
+    if (pool.length > 1 && pool[index] === lastUrl) {
+      index = (index + 1) % pool.length;
+    }
+    return { url: pool[index], index, bag };
   }
-  return { url: pool[index], index, bag };
+  const lastInPool = pool.indexOf(lastUrl);
+  let poolIndex;
+  if (lastInPool >= 0) {
+    poolIndex = (lastInPool + 1) % pool.length;
+  } else {
+    const after = pool.findIndex(url => all.indexOf(url) > lastIndex);
+    poolIndex = after >= 0 ? after : 0;
+  }
+  if (pool.length > 1 && pool[poolIndex] === lastUrl) {
+    poolIndex = (poolIndex + 1) % pool.length;
+  }
+  const url = pool[poolIndex];
+  return { url, index: all.indexOf(url), bag };
 }
