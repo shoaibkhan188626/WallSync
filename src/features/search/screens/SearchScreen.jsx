@@ -8,7 +8,7 @@ import {
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Search as SearchIcon } from 'lucide-react-native';
+import { Search as SearchIcon, WifiOff } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import {
@@ -46,6 +46,8 @@ export function SearchScreen({ navigation }) {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [isOfflineFallback, setIsOfflineFallback] = useState(false);
+  const [warning, setWarning] = useState(null);
 
   const requestSeqRef = useRef(0);
 
@@ -100,6 +102,8 @@ export function SearchScreen({ navigation }) {
         return [...prev, ...uniqueNext];
       });
 
+      setIsOfflineFallback(Boolean(response.isOfflineFallback));
+      setWarning(response.warning || null);
       setPage(targetPage);
       setHasMore(!response.isOfflineFallback && response.items.length >= 6);
       setLoading(false);
@@ -177,6 +181,26 @@ export function SearchScreen({ navigation }) {
           );
         })}
       </ScrollView>
+
+      {isOfflineFallback && (
+        <GlassCard
+          variant="glass"
+          padding="sm"
+          style={{ marginBottom: theme.spacing.md }}
+        >
+          <View style={styles.fallbackRow}>
+            <WifiOff size={14} color={theme.colors.warning} />
+            <AppText
+              variant="caption"
+              color="warning"
+              style={{ marginLeft: 8, flex: 1 }}
+            >
+              Offline sample catalog — live search unavailable.
+              {warning ? ` (${warning})` : ''}
+            </AppText>
+          </View>
+        </GlassCard>
+      )}
 
       {hasActiveFilter && (
         <SectionHeader
@@ -280,6 +304,10 @@ export function SearchScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
+  fallbackRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   providerRow: {
     gap: 8,
     paddingRight: 16,

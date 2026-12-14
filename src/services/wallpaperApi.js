@@ -45,15 +45,7 @@ export async function fetchDiscoverWallpapers({
     const response = await apiRequest(`/v1/discover?${params.toString()}`);
     const liveItems = response.data || [];
 
-    if (liveItems.length === 0 && page === 1) {
-      const fallbackItems = filterMockCatalog({ category, provider });
-      return {
-        items: fallbackItems,
-        meta: { count: fallbackItems.length, page },
-        isOfflineFallback: true,
-        warning: 'Upstream providers returned empty — showing curated catalog.',
-      };
-    }
+    // Legitimate empty results stay empty; fallback is error-only.
 
     return {
       items: liveItems,
@@ -91,14 +83,7 @@ export async function searchRemoteWallpapers({
     const response = await apiRequest(`/v1/search?${params.toString()}`);
     const liveItems = response.data || [];
 
-    if (liveItems.length === 0 && page === 1) {
-      const fallbackItems = filterMockCatalog({ category, provider, query });
-      return {
-        items: fallbackItems,
-        meta: { count: fallbackItems.length, page },
-        isOfflineFallback: true,
-      };
-    }
+    // Legitimate empty results stay empty; fallback is error-only.
 
     return {
       items: liveItems,

@@ -434,7 +434,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
               />
             }
             accessibilityLabel={liked ? 'Remove favorite' : 'Save favorite'}
-            onPress={() => toggleFavorite(wallpaper.id)}
+            onPress={() => toggleFavorite(wallpaper)}
             style={styles.darkGlassBtn}
           />
         </View>
@@ -643,7 +643,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
       <CollectionPickerModal
         visible={pickerVisible}
         onClose={() => setPickerVisible(false)}
-        wallpaperId={wallpaper.id}
+        wallpaper={wallpaper}
       />
     </View>
   );

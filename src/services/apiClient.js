@@ -1,11 +1,4 @@
-import { Platform } from 'react-native';
-
-// Android emulator maps 10.0.2.2 to host localhost; on physical USB devices run:
-// adb reverse tcp:8787 tcp:8787
-const DEFAULT_DEV_BASE_URL =
-  Platform.OS === 'android' ? 'http://127.0.0.1:8787' : 'http://localhost:8787';
-
-const API_BASE_URL = DEFAULT_DEV_BASE_URL;
+import { API_BASE_URL } from '../config/api';
 const REQUEST_TIMEOUT_MS = 12000;
 
 export async function apiRequest(path, options = {}) {

@@ -473,4 +473,31 @@ const GENERATED_WALLPAPERS = Array.from({ length: GENERATED_COUNT }, (_, i) =>
   buildWallpaper(BASE_WALLPAPERS.length + i + 1)
 );
 
-export const MOCK_WALLPAPERS = [...BASE_WALLPAPERS, ...GENERATED_WALLPAPERS];
+// Offline samples only: provider/photographer/licence in the raw entries
+// above are invented placeholders, so strip them before anything can
+// present them as real attribution or a verified licence.
+function asOfflineSample(item) {
+  return {
+    ...item,
+    isMock: true,
+    source: {
+      ...item.source,
+      provider: 'mock',
+      photographer: 'Offline sample (mock)',
+      attributionUrl: null,
+    },
+    license: {
+      type: 'Mock / unverified',
+      url: null,
+      commercialUse: null,
+      redistributionAllowed: null,
+      attributionRequired: null,
+      verifiedAt: null,
+    },
+  };
+}
+
+export const MOCK_WALLPAPERS = [
+  ...BASE_WALLPAPERS,
+  ...GENERATED_WALLPAPERS,
+].map(asOfflineSample);

@@ -50,6 +50,7 @@ export function DiscoverScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [isOfflineFallback, setIsOfflineFallback] = useState(false);
+  const [warning, setWarning] = useState(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
   const listRef = useRef(null);
@@ -69,6 +70,7 @@ export function DiscoverScreen({ navigation }) {
       }
 
       setIsOfflineFallback(Boolean(result.isOfflineFallback));
+      setWarning(result.warning || null);
 
       setWallpapers(prev => {
         if (replace) {
@@ -220,8 +222,8 @@ export function DiscoverScreen({ navigation }) {
               color="warning"
               style={{ marginLeft: 8, flex: 1 }}
             >
-              Offline catalog active — start Cloudflare API (`wrangler dev`) for
-              live feeds.
+              Offline sample catalog active — live feed unavailable.
+              {warning ? ` (${warning})` : ''}
             </AppText>
           </View>
         </GlassCard>

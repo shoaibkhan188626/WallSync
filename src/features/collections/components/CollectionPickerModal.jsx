@@ -12,7 +12,9 @@ import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { GlassCard, AppText, AppButton, IconButton } from '../../../components';
 
-export function CollectionPickerModal({ visible, onClose, wallpaperId }) {
+export function CollectionPickerModal({ visible, onClose, wallpaper, wallpaperId }) {
+  const wallpaperIdResolved = wallpaper?.id || wallpaperId;
+  const wallpaperArg = wallpaper || wallpaperIdResolved;
   const { theme } = useTheme();
   const { collections, createCollection, toggleWallpaperInCollection } =
     useFavorites();
@@ -21,8 +23,8 @@ export function CollectionPickerModal({ visible, onClose, wallpaperId }) {
 
   const handleCreate = () => {
     const created = createCollection(newName);
-    if (created && wallpaperId) {
-      toggleWallpaperInCollection(created.id, wallpaperId);
+    if (created && wallpaperIdResolved) {
+      toggleWallpaperInCollection(created.id, wallpaperArg);
     }
     setNewName('');
   };
@@ -111,14 +113,15 @@ export function CollectionPickerModal({ visible, onClose, wallpaperId }) {
             ) : (
               collections.map(col => {
                 const isMember =
-                  wallpaperId && col.wallpaperIds.includes(wallpaperId);
+                  wallpaperIdResolved &&
+                  col.wallpaperIds.includes(wallpaperIdResolved);
 
                 return (
                   <Pressable
                     key={col.id}
                     onPress={() =>
-                      wallpaperId &&
-                      toggleWallpaperInCollection(col.id, wallpaperId)
+                      wallpaperIdResolved &&
+                      toggleWallpaperInCollection(col.id, wallpaperArg)
                     }
                     style={[
                       styles.collectionRow,
