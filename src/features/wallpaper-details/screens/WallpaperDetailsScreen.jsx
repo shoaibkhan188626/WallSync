@@ -110,6 +110,8 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [edits, setEdits] = useState(DEFAULT_EDITS);
   const [fullLoaded, setFullLoaded] = useState(false);
   const [fullFailed, setFullFailed] = useState(false);
+  const [previewLoaded, setPreviewLoaded] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [isZoomed, setIsZoomed] = useState(false);
   const [showZoomHint, setShowZoomHint] = useState(false);
@@ -446,11 +448,22 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             source={{ uri: source.previewUrl,headers:IMAGE_HEADERS }}
             resizeMode="cover"
             blurRadius={edits.blur}
-            onError={e => {
-              showStatus(
-                `Preview load error: ${e.nativeEvent?.error || 'unknown'}`,
-                'danger',
-              );
+            onLoad={() => setPreviewLoaded(true)}
+            onError={() => {
+              // A failed preview is not user-facing on its own: the
+              // original layer underneath still renders (some provider
+              // preview URLs fail while the original loads). Only surface
+              // a message when there is no other layer left to show.
+              setPreviewFailed(true);
+              const hasDistinctOriginal =
+                Boolean(source.originalUrl) &&
+                source.originalUrl !== source.previewUrl;
+              if (!hasDistinctOriginal || fullFailed) {
+                showStatus(
+                  'Could not load this wallpaper preview.',
+                  'danger',
+                );
+              }
             }}
             style={imageDimensions}
           />
@@ -462,7 +475,17 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             resizeMode="cover"
             blurRadius={edits.blur}
             onLoad={() => setFullLoaded(true)}
-            onError={() => setFullFailed(true)}
+            onError={() => {
+              setFullFailed(true);
+              // Mirror of the preview handler: only complain when the
+              // preview layer is not already showing the wallpaper.
+              if (!previewLoaded && (previewFailed || !source.previewUrl)) {
+                showStatus(
+                  'Could not load this wallpaper preview.',
+                  'danger',
+                );
+              }
+            }}
             style={[imageDimensions, { opacity: fullLoaded ? 1 : 0 }]}
           />
         )}

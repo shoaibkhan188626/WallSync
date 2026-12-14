@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useState } from 'react';
 import { View, Image, Pressable, StyleSheet } from 'react-native';
 import { Heart } from 'lucide-react-native';
 import { useTheme } from '../../hooks/useTheme';
@@ -14,6 +14,18 @@ function WallpaperCardComponent({
 }) {
   const { theme } = useTheme();
   const { source, metadata } = wallpaper;
+
+  // Some provider preview URLs fail even though the original loads (e.g.
+  // Openverse's thumbnail proxy returning HTTP 424 for Wikimedia items).
+  // Fall back to the original once on preview error. The fallback is keyed
+  // by wallpaper id + preview URL so a recycled card showing a different
+  // wallpaper starts from its preview again instead of a stale URI.
+  const previewKey = `${wallpaper.id}|${source.previewUrl}`;
+  const [fallbackKey, setFallbackKey] = useState(null);
+  const imageUri =
+    fallbackKey === previewKey && source.originalUrl
+      ? source.originalUrl
+      : source.previewUrl;
 
   return (
     <Pressable
@@ -34,8 +46,17 @@ function WallpaperCardComponent({
       ]}
     >
       <Image
-        source={{ uri: source.previewUrl }}
+        source={{ uri: imageUri }}
         resizeMode="cover"
+        onError={() => {
+          if (
+            imageUri !== source.originalUrl &&
+            source.originalUrl &&
+            source.originalUrl !== source.previewUrl
+          ) {
+            setFallbackKey(previewKey);
+          }
+        }}
         style={StyleSheet.absoluteFill}
       />
 
