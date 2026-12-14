@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Image,
@@ -13,6 +13,7 @@ import {
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   ArrowLeft,
   Heart,
@@ -26,6 +27,9 @@ import {
   Layers,
   X,
   RotateCcw,
+  Check,
+  AlertCircle,
+  ZoomIn,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
@@ -63,6 +67,7 @@ const TARGET_OPTIONS = [
   },
 ];
 
+const ZOOM_HINT_STORAGE_KEY = 'wallsync:detailsZoomHintSeen';
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
 const IMAGE_HEADERS = {
@@ -93,6 +98,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [fullFailed, setFullFailed] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [isZoomed, setIsZoomed] = useState(false);
+  const [showZoomHint, setShowZoomHint] = useState(false);
+  const toastOpacity = useRef(new Animated.Value(0)).current;
+  const toastTimerRef = useRef(null);
 
   const hudOpacity = useRef(new Animated.Value(1)).current;
   const scaleAnim = useRef(new Animated.Value(1)).current;
@@ -144,7 +152,55 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     ]).start();
   };
 
+  const dismissZoomHint = useCallback(() => {
+    setShowZoomHint(false);
+    AsyncStorage.setItem(ZOOM_HINT_STORAGE_KEY, '1').catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    AsyncStorage.getItem(ZOOM_HINT_STORAGE_KEY)
+      .then(seen => {
+        if (!cancelled && !seen) {
+          setShowZoomHint(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showStatus = useCallback(
+    (message, tone = 'primary', autoDismiss = true) => {
+      setStatusTone(tone);
+      setStatusMessage(message);
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      Animated.timing(toastOpacity, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: true,
+      }).start();
+      if (autoDismiss) {
+        toastTimerRef.current = setTimeout(() => {
+          Animated.timing(toastOpacity, {
+            toValue: 0,
+            duration: 220,
+            useNativeDriver: true,
+          }).start(() => setStatusMessage(''));
+        }, 3500);
+      }
+    },
+    [toastOpacity],
+  );
+
   const resetZoom = () => {
+    dismissZoomHint();
     animateToTransform(1, 0, 0);
   };
 
@@ -167,6 +223,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     g.lastTapTime = now;
 
     if (isDoubleTap) {
+      dismissZoomHint();
       if (g.scale > 1.05) {
         animateToTransform(1, 0, 0);
       } else {
@@ -209,6 +266,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         }
 
         if (touches.length >= 2) {
+          dismissZoomHint();
           g.moved = true;
           const currentDistance = getTouchDistance(touches);
           if (!g.isPinching || g.initialDistance <= 0) {
@@ -282,8 +340,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const handleApplyTarget = async (targetKey, targetLabel) => {
     setApplySheetVisible(false);
     setApplying(true);
-    setStatusTone('primary');
-    setStatusMessage(`Applying to ${targetLabel}...`);
+    showStatus(`Applying to ${targetLabel}...`, 'primary', false);
 
     try {
       const targetUri = source.originalUrl || source.previewUrl;
@@ -293,11 +350,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         offsetX: screenWidth ? g.offsetX / screenWidth : 0,
         offsetY: screenHeight ? g.offsetY / screenHeight : 0,
       });
-      setStatusTone('success');
-      setStatusMessage(`Applied to ${targetLabel}.`);
+      showStatus(`Applied to ${targetLabel}.`, 'success');
     } catch (error) {
-      setStatusTone('danger');
-      setStatusMessage(error?.message || 'Failed to apply wallpaper.');
+      showStatus(error?.message || 'Failed to apply wallpaper.', 'danger');
     } finally {
       setApplying(false);
     }
@@ -344,9 +399,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             source={{ uri: source.previewUrl,headers:IMAGE_HEADERS }}
             resizeMode="cover"
             onError={e => {
-              setStatusTone('danger');
-              setStatusMessage(
+              showStatus(
                 `Preview load error: ${e.nativeEvent?.error || 'unknown'}`,
+                'danger',
               );
             }}
             style={imageDimensions}
@@ -411,7 +466,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
               <AppText
                 variant="label"
                 color="#F4F5F8"
-                style={{ marginLeft: 6, fontSize: 10 }}
+                style={{ marginLeft: 6, fontSize: 12 }}
               >
                 HD
               </AppText>
@@ -438,6 +493,77 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           />
         </View>
       </Animated.View>
+
+      {Boolean(statusMessage) && (
+        <Animated.View
+          pointerEvents="none"
+          accessibilityLiveRegion="polite"
+          style={[
+            styles.toast,
+            {
+              top: insets.top + 72,
+              opacity: toastOpacity,
+              borderColor:
+                statusTone === 'danger'
+                  ? theme.colors.danger
+                  : statusTone === 'success'
+                  ? theme.colors.success
+                  : theme.colors.glassBorder,
+            },
+          ]}
+        >
+          {statusTone === 'danger' ? (
+            <AlertCircle size={17} color={theme.colors.danger} />
+          ) : statusTone === 'success' ? (
+            <Check size={17} color={theme.colors.success} />
+          ) : (
+            <ActivityIndicator size="small" color="#F4F5F8" />
+          )}
+          <AppText
+            variant="caption"
+            color="#F4F5F8"
+            weight="semibold"
+            style={{ marginLeft: 8, flex: 1 }}
+          >
+            {statusMessage}
+          </AppText>
+        </Animated.View>
+      )}
+
+      {showZoomHint && hudVisible && (
+        <Animated.View
+          style={[
+            styles.zoomHint,
+            { bottom: insets.bottom + 248, opacity: hudOpacity },
+          ]}
+        >
+          <ZoomIn size={16} color="#F4F5F8" />
+          <AppText variant="caption" color="#F4F5F8" style={{ marginLeft: 8, flex: 1 }}>
+            Pinch or double-tap to zoom
+          </AppText>
+          <Pressable
+            onPress={resetZoom}
+            accessibilityRole="button"
+            accessibilityLabel="Reset zoom"
+            style={styles.hintButton}
+          >
+            <RotateCcw size={14} color="#F4F5F8" />
+            <AppText variant="label" color="#F4F5F8" style={{ marginLeft: 4 }}>
+              Reset
+            </AppText>
+          </Pressable>
+          <Pressable
+            onPress={dismissZoomHint}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss zoom hint"
+            style={styles.hintButton}
+          >
+            <AppText variant="label" color="#F4F5F8">
+              Got it
+            </AppText>
+          </Pressable>
+        </Animated.View>
+      )}
 
       {/* Bottom Details Sheet (fades out on wallpaper tap) */}
       <Animated.View
@@ -478,19 +604,6 @@ export function WallpaperDetailsScreen({ route, navigation }) {
                 {source.photographer}
               </AppText>
             </View>
-
-            {Boolean(statusMessage) && (
-              <GlassCard
-                variant="glass"
-                padding="sm"
-                radius="md"
-                style={{ marginTop: theme.spacing.md }}
-              >
-                <AppText variant="caption" color={statusTone}>
-                  {statusMessage}
-                </AppText>
-              </GlassCard>
-            )}
 
             <View
               style={[
@@ -656,6 +769,40 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(9, 11, 16, 0.56)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.16)',
+  },
+  toast: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    zIndex: 30,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    backgroundColor: 'rgba(9, 11, 16, 0.88)',
+  },
+  zoomHint: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    zIndex: 25,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    backgroundColor: 'rgba(9, 11, 16, 0.72)',
+  },
+  hintButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 44,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
   },
   darkGlassBtn: {
     backgroundColor: 'rgba(9, 11, 16, 0.56)',

@@ -1,6 +1,6 @@
 export const typography = {
   sizes: {
-    xs: 11,
+    xs: 12,
     sm: 13,
     md: 15,
     lg: 17,

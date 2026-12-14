@@ -11,8 +11,8 @@ export const colors = {
     accent: '#A9C7D8',
 
     text: '#F5F6F8',
-    textSecondary: '#9499A6',
-    textMuted: '#5E6472',
+    textSecondary: '#AEB4C2',
+    textMuted: '#8A919E',
 
     success: '#78C9A5',
     warning: '#E8BB79',
@@ -33,8 +33,8 @@ export const colors = {
     accent: '#668B9D',
 
     text: '#171B24',
-    textSecondary: '#687080',
-    textMuted: '#9299A5',
+    textSecondary: '#525B6B',
+    textMuted: '#626B7A',
 
     success: '#388D69',
     warning: '#B17B35',
