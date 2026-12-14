@@ -1,3 +1,12 @@
+// Shared by grid cards and Details image layers. Some providers
+// (Wikimedia in particular) throttle or reject image requests with a
+// generic/absent user agent, so every wallpaper Image sends this —
+// previously only Details did and grid previews could silently fail
+// or be served degraded.
+export const IMAGE_HEADERS = {
+  'User-Agent': 'WallSync-Android/1.0 (https://github.com/shoaibkhan188626/WallSync)',
+};
+
 export const WALLPAPER_CATEGORIES = [
   { id: 'all', label: 'All' },
   { id: 'nature', label: 'Nature' },

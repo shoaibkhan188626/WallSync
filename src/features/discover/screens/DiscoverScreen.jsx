@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   FlatList,
-  Animated,
   Pressable,
   RefreshControl,
   ActivityIndicator,
@@ -12,7 +11,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   SlidersHorizontal,
-  ArrowUp,
   WifiOff,
   RefreshCw,
   ChevronRight,
@@ -38,9 +36,10 @@ import {
   ToneColorFilter,
   WallpaperCard,
   WallpaperGridSkeleton,
+  ScrollTopFab,
 } from '../../../components';
+import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
 
-const SCROLL_TOP_THRESHOLD = 450;
 const PAGE_SIZE = 20;
 
 // Fresh opaque seed per pull-to-refresh; must match the backend seed
@@ -51,7 +50,7 @@ function generateFeedSeed() {
 }
 
 export function DiscoverScreen({ navigation }) {
-  const { theme, isDark } = useTheme();
+  const { theme } = useTheme();
   const { isFavorite, toggleFavorite, isReady } = useFavorites();
   const insets = useSafeAreaInsets();
 
@@ -96,7 +95,6 @@ export function DiscoverScreen({ navigation }) {
   );
 
   const listRef = useRef(null);
-  const fabAnim = useRef(new Animated.Value(0)).current;
   const activeCategoryRef = useRef(selectedCategory);
   const activeFiltersRef = useRef({
     tone: selectedTone,
@@ -261,24 +259,8 @@ export function DiscoverScreen({ navigation }) {
     loadFeed,
   ]);
 
-  const updateScrollTopVisibility = visible => {
-    setShowScrollTop(prev => {
-      if (prev === visible) {
-        return prev;
-      }
-      Animated.spring(fabAnim, {
-        toValue: visible ? 1 : 0,
-        friction: 7,
-        tension: 150,
-        useNativeDriver: true,
-      }).start();
-      return visible;
-    });
-  };
-
   const handleScroll = event => {
-    const offsetY = event.nativeEvent.contentOffset.y;
-    updateScrollTopVisibility(offsetY > SCROLL_TOP_THRESHOLD);
+    setShowScrollTop(shouldShowScrollTop(event.nativeEvent.contentOffset.y));
   };
 
   const scrollToTop = () => {
@@ -294,16 +276,6 @@ export function DiscoverScreen({ navigation }) {
   const openDetails = wallpaper => {
     navigation.navigate('WallpaperDetails', { wallpaper });
   };
-
-  const fabTranslateY = fabAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [24, 0],
-  });
-
-  const fabScale = fabAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.85, 1],
-  });
 
   const renderHeader = () => (
     <View>
@@ -382,6 +354,10 @@ export function DiscoverScreen({ navigation }) {
                   automation.sourceType === 'category'
                     ? `${automation.category} category`
                     : automation.sourceType
+                }${
+                  automation.provider && automation.provider !== 'all'
+                    ? ` · ${automation.provider}`
+                    : ''
                 } (${automation.target})`
               : 'Auto-rotation off — schedule wallpaper changes in Settings'}
           </AppText>
@@ -475,46 +451,7 @@ export function DiscoverScreen({ navigation }) {
         )}
       />
 
-      <Animated.View
-        pointerEvents={showScrollTop ? 'auto' : 'none'}
-        style={[
-          styles.scrollTopWrapper,
-          {
-            bottom: Math.max(insets.bottom, theme.spacing.sm) + 74,
-            right: theme.spacing.md,
-            opacity: fabAnim,
-            transform: [{ translateY: fabTranslateY }, { scale: fabScale }],
-          },
-        ]}
-      >
-        <Pressable
-          onPress={scrollToTop}
-          accessibilityRole="button"
-          accessibilityLabel="Scroll to top"
-          style={({ pressed }) => [
-            styles.scrollTopButton,
-            {
-              backgroundColor: isDark
-                ? 'rgba(18, 18, 22, 0.94)'
-                : 'rgba(255, 255, 255, 0.95)',
-              borderColor: theme.colors.glassBorder,
-              borderRadius: theme.radius.full,
-            },
-            theme.shadows.md,
-            pressed && styles.fabPressed,
-          ]}
-        >
-          <ArrowUp size={18} color={theme.colors.primary} strokeWidth={2.3} />
-          <AppText
-            variant="label"
-            weight="semibold"
-            color="text"
-            style={{ marginLeft: 5, fontSize: 12 }}
-          >
-            Top
-          </AppText>
-        </Pressable>
-      </Animated.View>
+      <ScrollTopFab visible={showScrollTop} onPress={scrollToTop} />
     </ScreenContainer>
   );
 }
@@ -552,20 +489,5 @@ const styles = StyleSheet.create({
   footerLoader: {
     paddingVertical: 18,
     alignItems: 'center',
-  },
-  scrollTopWrapper: {
-    position: 'absolute',
-    zIndex: 20,
-  },
-  scrollTopButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderWidth: 1,
-  },
-  fabPressed: {
-    opacity: 0.85,
-    transform: [{ scale: 0.96 }],
   },
 });

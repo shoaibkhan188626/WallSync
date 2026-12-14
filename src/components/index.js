@@ -8,6 +8,7 @@ export { WallpaperCard } from './ui/WallpaperCard';
 export { CategoryPillList } from './ui/CategoryPillList';
 export { ToneColorFilter } from './ui/ToneColorFilter';
 export { SliderControl } from './ui/SliderControl';
+export { ScrollTopFab } from './ui/ScrollTopFab';
 export {WallpaperGridSkeleton} from './ui/WallpaperGridSkeleton'
 
 export { ScreenContainer } from './layout/ScreenContainer';

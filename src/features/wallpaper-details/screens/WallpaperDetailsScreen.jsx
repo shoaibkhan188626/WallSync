@@ -37,8 +37,15 @@ import {
   Share2,
   Eye,
   Home,
+  Info,
 } from 'lucide-react-native';
-import Svg, { Defs, RadialGradient, Stop, Rect } from 'react-native-svg';
+import Svg, {
+  Defs,
+  RadialGradient,
+  LinearGradient,
+  Stop,
+  Rect,
+} from 'react-native-svg';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import {
@@ -56,7 +63,17 @@ import { CollectionPickerModal } from '../../collections/components/CollectionPi
 import { SimilarWallpapersRail } from '../components/SimilarWallpapersRail';
 import { LockScreenPreview } from '../components/LockScreenPreview';
 import { nextPreviewMode } from '../../../utils/lockPreview';
-import { recordApply } from '../../../services/historyService';
+import {
+  loadHistory,
+  recordApply,
+  syncRotationHistory,
+} from '../../../services/historyService';
+import { getAutomationStatus } from '../../../services/automationService';
+import { loadVaultManifest } from '../../../services/vaultService';
+import { IMAGE_HEADERS } from '../../../utils/constants';
+import { knownDimensions, resolveHdBadge } from '../../../utils/hdBadge';
+import { buildWallpaperInfo } from '../../../utils/wallpaperInfo';
+import { formatBytes } from '../../../utils/vault';
 import { buildAttribution } from '../../../utils/attribution';
 import { shareWallpaper } from '../../../services/shareService';
 import {
@@ -92,9 +109,6 @@ const TARGET_OPTIONS = [
 const ZOOM_HINT_STORAGE_KEY = 'wallsync:detailsZoomHintSeen';
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
-const IMAGE_HEADERS = {
-  'User-Agent': 'WallSync-Android/1.0 (https://github.com/shoaibkhan188626/WallSync)',
-};
 function getTouchDistance(touches) {
   if (!touches || touches.length < 2) {
     return 0;
@@ -107,7 +121,8 @@ function getTouchDistance(touches) {
 export function WallpaperDetailsScreen({ route, navigation }) {
   const { wallpaper } = route.params;
   const { theme, isDark } = useTheme();
-  const { isFavorite, toggleFavorite, isReady } = useFavorites();
+  const { isFavorite, toggleFavorite, isReady, favoriteIds, collections } =
+    useFavorites();
   const insets = useSafeAreaInsets();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
@@ -120,6 +135,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [sharing, setSharing] = useState(false);
   const [studioVisible, setStudioVisible] = useState(false);
   const [attributionVisible, setAttributionVisible] = useState(false);
+  const [infoVisible, setInfoVisible] = useState(false);
+  const [infoHistory, setInfoHistory] = useState([]);
+  const [infoVaultManifest, setInfoVaultManifest] = useState({});
   const [edits, setEdits] = useState(DEFAULT_EDITS);
   const [fullLoaded, setFullLoaded] = useState(false);
   const [fullFailed, setFullFailed] = useState(false);
@@ -365,9 +383,48 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     }),
   ).current;
 
+  useEffect(() => {
+    if (!infoVisible) {
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      const [manifest, entries] = await Promise.all([
+        loadVaultManifest().catch(() => ({})),
+        (async () => {
+          const status = await getAutomationStatus().catch(() => null);
+          const synced = status
+            ? await syncRotationHistory(status).catch(() => null)
+            : null;
+          return synced || loadHistory().catch(() => []);
+        })(),
+      ]);
+      if (!cancelled) {
+        setInfoVaultManifest(manifest);
+        setInfoHistory(entries);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [infoVisible]);
+
   const liked = isFavorite(wallpaper.id);
   const { source, license, metadata } = wallpaper;
   const attribution = buildAttribution(wallpaper);
+  const hdBadge = resolveHdBadge({
+    source,
+    metadata,
+    fullLoaded,
+    fullFailed,
+  });
+  const dimensions = knownDimensions(metadata);
+  const wallpaperInfo = buildWallpaperInfo(wallpaper, {
+    favoriteIds,
+    collections,
+    vaultManifest: infoVaultManifest,
+    historyEntries: infoHistory,
+  });
   const primaryIconColor = isDark ? '#090B10' : '#FFFFFF';
 
   const currentCrop = () => {
@@ -485,8 +542,10 @@ export function WallpaperDetailsScreen({ route, navigation }) {
       >
         {Boolean(source.previewUrl) && (
           <Image
-            source={{ uri: source.previewUrl,headers:IMAGE_HEADERS }}
+            source={{ uri: source.previewUrl, headers: IMAGE_HEADERS }}
             resizeMode="cover"
+            resizeMethod="resize"
+            fadeDuration={0}
             blurRadius={edits.blur}
             onLoad={() => setPreviewLoaded(true)}
             onError={() => {
@@ -511,8 +570,10 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
         {Boolean(source.originalUrl) && source.originalUrl !== source.previewUrl && !fullFailed && (
           <Image
-            source={{ uri: source.originalUrl,headers:IMAGE_HEADERS }}
+            source={{ uri: source.originalUrl, headers: IMAGE_HEADERS }}
             resizeMode="cover"
+            resizeMethod="resize"
+            fadeDuration={0}
             blurRadius={edits.blur}
             onLoad={() => setFullLoaded(true)}
             onError={() => {
@@ -573,18 +634,44 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           pointer-transparent so pinch/pan keeps working. */}
       <LockScreenPreview mode={previewMode} insets={insets} />
 
-      {/* Subtle Scrim (fades out when HUD is hidden; off in preview
-          so the mock lock screen is judged at real brightness) */}
+      {/* Top gradient scrim only. The old full-screen rgba(0,0,0,0.25)
+          wash dulled the whole wallpaper whenever the HUD was up —
+          the image itself was fine, it was being viewed through a
+          permanent grey veil. Text legibility does not need it: the
+          top-bar buttons/HD pill carry their own dark glass, the
+          toast/zoom hint have solid backgrounds, and the bottom
+          sheet is an opaque glass card. A short top gradient keeps
+          the status-bar area readable over bright skies without
+          touching the rest of the image. Fades with the HUD; off in
+          preview so the mock lock screen is judged at real
+          brightness. */}
       <Animated.View
         pointerEvents="none"
-        style={[
-          imageDimensions,
-          {
-            backgroundColor: 'rgba(0, 0, 0, 0.25)',
-            opacity: previewMode === 'off' ? hudOpacity : 0,
-          },
-        ]}
-      />
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: screenWidth,
+          height: insets.top + 120,
+          opacity: previewMode === 'off' ? hudOpacity : 0,
+        }}
+      >
+        <Svg width={screenWidth} height={insets.top + 120}>
+          <Defs>
+            <LinearGradient id="wallsyncTopScrim" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor="#000" stopOpacity="0.38" />
+              <Stop offset="1" stopColor="#000" stopOpacity="0" />
+            </LinearGradient>
+          </Defs>
+          <Rect
+            x="0"
+            y="0"
+            width={screenWidth}
+            height={insets.top + 120}
+            fill="url(#wallsyncTopScrim)"
+          />
+        </Svg>
+      </Animated.View>
 
       {/* Top Bar */}
       <Animated.View
@@ -598,14 +685,45 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           },
         ]}
       >
-        <IconButton
-          icon={<ArrowLeft size={20} color="#F4F5F8" />}
-          accessibilityLabel="Go back"
-          onPress={() => navigation.goBack()}
-          style={styles.darkGlassBtn}
-        />
+        {/* Left column: back, persistent HD badge, zoom reset. The
+            badge lives here (not in the right icon row) because its
+            loaded state carries the resolution label — in the icon
+            row it would overflow narrow screens alongside five
+            action buttons. */}
+        <View style={styles.topLeftActions}>
+          <IconButton
+            icon={<ArrowLeft size={20} color="#F4F5F8" />}
+            accessibilityLabel="Go back"
+            onPress={() => navigation.goBack()}
+            style={styles.darkGlassBtn}
+          />
 
-        <View style={styles.topRightActions}>
+          <View
+            accessible
+            accessibilityLabel={hdBadge.accessibilityLabel}
+            style={[
+              styles.hdPill,
+              hdBadge.state === 'loaded' && styles.hdPillLoaded,
+            ]}
+          >
+            {hdBadge.showSpinner && (
+              <ActivityIndicator size="small" color="#F4F5F8" />
+            )}
+            {hdBadge.showCheck && (
+              <Check size={13} color="#090B10" strokeWidth={3} />
+            )}
+            <AppText
+              variant="label"
+              color={hdBadge.state === 'loaded' ? '#090B10' : '#F4F5F8'}
+              style={{
+                marginLeft: hdBadge.showSpinner || hdBadge.showCheck ? 6 : 0,
+                fontSize: 12,
+              }}
+            >
+              {hdBadge.label}
+            </AppText>
+          </View>
+
           {isZoomed && (
             <IconButton
               icon={<RotateCcw size={18} color="#F4F5F8" />}
@@ -614,20 +732,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
               style={styles.darkGlassBtn}
             />
           )}
+        </View>
 
-          {!fullLoaded && !fullFailed && (
-            <View style={styles.hdPill}>
-              <ActivityIndicator size="small" color="#F4F5F8" />
-              <AppText
-                variant="label"
-                color="#F4F5F8"
-                style={{ marginLeft: 6, fontSize: 12 }}
-              >
-                HD
-              </AppText>
-            </View>
-          )}
-
+        <View style={styles.topRightActions}>
           <IconButton
             icon={
               previewMode === 'lock' ? (
@@ -647,6 +754,12 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             }
             accessibilityState={{ selected: previewMode !== 'off' }}
             onPress={() => setPreviewMode(nextPreviewMode)}
+            style={styles.darkGlassBtn}
+          />
+          <IconButton
+            icon={<Info size={19} color="#F4F5F8" />}
+            accessibilityLabel="Wallpaper info and your history"
+            onPress={() => setInfoVisible(true)}
             style={styles.darkGlassBtn}
           />
           <IconButton
@@ -684,7 +797,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           style={[
             styles.toast,
             {
-              top: insets.top + 72,
+              top: insets.top + 132,
               opacity: toastOpacity,
               borderColor:
                 statusTone === 'danger'
@@ -778,9 +891,11 @@ export function WallpaperDetailsScreen({ route, navigation }) {
               >
                 {source.provider.toUpperCase()}
               </AppText>
-              <AppText variant="label" color="textSecondary">
-                {metadata.width} × {metadata.height}
-              </AppText>
+              {dimensions && (
+                <AppText variant="label" color="textSecondary">
+                  {dimensions.width} × {dimensions.height}
+                </AppText>
+              )}
             </View>
 
             <AppText variant="title" style={{ marginTop: theme.spacing.xxs }}>
@@ -1063,6 +1178,183 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         </View>
       </Modal>
 
+      {/* Info sheet: everything known about this wallpaper plus your
+          history with it. Licence/attribution data comes from the
+          same buildAttribution the Credit sheet uses — the button
+          below cross-links there instead of duplicating it. */}
+      <Modal
+        visible={infoVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setInfoVisible(false)}
+      >
+        <View
+          style={[
+            styles.modalBackdrop,
+            { backgroundColor: theme.colors.overlay },
+          ]}
+        >
+          <GlassCard
+            variant="surface"
+            padding="lg"
+            radius="xl"
+            elevated
+            style={styles.applySheet}
+          >
+            <View style={styles.sheetHeader}>
+              <View>
+                <AppText variant="label" color="primary">
+                  WALLPAPER INFO
+                </AppText>
+                <AppText variant="heading" style={styles.sheetTitle}>
+                  About this wallpaper
+                </AppText>
+              </View>
+              <IconButton
+                icon={<X size={18} color={theme.colors.text} />}
+                size="sm"
+                accessibilityLabel="Close wallpaper info"
+                onPress={() => setInfoVisible(false)}
+              />
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              style={[styles.infoScroll, { maxHeight: screenHeight * 0.48 }]}
+            >
+              {wallpaperInfo.rows.map(row => (
+                <View key={row.label} style={{ marginTop: theme.spacing.sm }}>
+                  <AppText variant="label">{row.label.toUpperCase()}</AppText>
+                  <View style={[styles.infoRow, styles.sheetTitle]}>
+                    {row.label === 'Dominant colour' &&
+                      wallpaperInfo.dominantColor && (
+                        <View
+                          style={[
+                            styles.colorSwatch,
+                            {
+                              backgroundColor: wallpaperInfo.dominantColor,
+                              borderColor: theme.colors.glassBorder,
+                            },
+                          ]}
+                        />
+                      )}
+                    <AppText variant="caption" color="text" style={{ flex: 1 }}>
+                      {row.value}
+                    </AppText>
+                  </View>
+                </View>
+              ))}
+
+              <Divider spacing="lg" />
+              <AppText variant="label" color="primary">
+                YOUR HISTORY
+              </AppText>
+
+              {wallpaperInfo.history.importedNote && (
+                <AppText
+                  variant="caption"
+                  color="text"
+                  style={{ marginTop: theme.spacing.sm }}
+                >
+                  {wallpaperInfo.history.importedNote}
+                </AppText>
+              )}
+
+              <AppText
+                variant="caption"
+                color="text"
+                style={{ marginTop: theme.spacing.sm }}
+              >
+                {wallpaperInfo.history.isFavorite
+                  ? 'In your favourites'
+                  : 'Not in your favourites'}
+              </AppText>
+
+              {wallpaperInfo.history.collectionNames.length > 0 && (
+                <AppText
+                  variant="caption"
+                  color="text"
+                  style={{ marginTop: theme.spacing.xs }}
+                >
+                  {`In collections: ${wallpaperInfo.history.collectionNames.join(', ')}`}
+                </AppText>
+              )}
+
+              {wallpaperInfo.history.vault && (
+                <AppText
+                  variant="caption"
+                  color="text"
+                  style={{ marginTop: theme.spacing.xs }}
+                >
+                  {wallpaperInfo.history.vault.bytes
+                    ? `In your offline vault (${formatBytes(wallpaperInfo.history.vault.bytes)})`
+                    : 'In your offline vault'}
+                </AppText>
+              )}
+
+              {wallpaperInfo.history.applies.length > 0 ? (
+                wallpaperInfo.history.applies.map((apply, index) => (
+                  <AppText
+                    key={`${apply.appliedAt || 'unknown'}-${index}`}
+                    variant="caption"
+                    color="text"
+                    style={{ marginTop: theme.spacing.xs }}
+                  >
+                    {`Applied${apply.when ? ` ${apply.when}` : ''} · ${apply.targetLabel}${
+                      apply.origin === 'rotation' ? ' · Auto-rotation' : ''
+                    }`}
+                  </AppText>
+                ))
+              ) : (
+                <AppText
+                  variant="caption"
+                  color="textSecondary"
+                  style={{ marginTop: theme.spacing.xs }}
+                >
+                  {wallpaperInfo.history.emptyMessage}
+                </AppText>
+              )}
+            </ScrollView>
+
+            <View style={{ marginTop: theme.spacing.lg, gap: theme.spacing.xs }}>
+              {wallpaperInfo.attribution.attributionUrl && (
+                <AppButton
+                  title="View source"
+                  variant="glass"
+                  leftIcon={<ExternalLink size={16} color={theme.colors.text} />}
+                  onPress={() =>
+                    Linking.openURL(
+                      wallpaperInfo.attribution.attributionUrl,
+                    ).catch(() => {})
+                  }
+                />
+              )}
+              {wallpaperInfo.attribution.licenceUrl && (
+                <AppButton
+                  title="View licence"
+                  variant="glass"
+                  leftIcon={<ExternalLink size={16} color={theme.colors.text} />}
+                  onPress={() =>
+                    Linking.openURL(wallpaperInfo.attribution.licenceUrl).catch(
+                      () => {},
+                    )
+                  }
+                />
+              )}
+              <AppButton
+                title="Licence & attribution"
+                variant="glass"
+                leftIcon={<ShieldCheck size={16} color={theme.colors.text} />}
+                onPress={() => {
+                  setInfoVisible(false);
+                  setAttributionVisible(true);
+                }}
+              />
+            </View>
+          </GlassCard>
+        </View>
+      </Modal>
+
       <Modal
         visible={studioVisible}
         transparent
@@ -1186,9 +1478,13 @@ const styles = StyleSheet.create({
   },
   topBar: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     zIndex: 10,
+  },
+  topLeftActions: {
+    alignItems: 'flex-start',
+    gap: 10,
   },
   topRightActions: {
     flexDirection: 'row',
@@ -1204,6 +1500,25 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(9, 11, 16, 0.56)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.16)',
+  },
+  // Filled = the distinct full-resolution original is on screen.
+  hdPillLoaded: {
+    backgroundColor: '#F4F5F8',
+    borderColor: '#F4F5F8',
+  },
+  infoScroll: {
+    maxHeight: 520,
+  },
+  infoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  colorSwatch: {
+    width: 16,
+    height: 16,
+    borderRadius: 4,
+    borderWidth: 1,
+    marginRight: 8,
   },
   toast: {
     position: 'absolute',
