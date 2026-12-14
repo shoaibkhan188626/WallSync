@@ -65,3 +65,7 @@ local testing only — do not upload a debug-signed build to a store.
 - Download tracking is intentionally not wired (reserved backend P0 point 1:
   SSRF host check / Unsplash decision). `trackProviderDownload` is a no-op
   stub and must not send `downloadUrl` to the backend until that is decided.
+
+## Home-screen widget
+
+Add the WallSync widget from your launcher widget picker (resizable, 2x1 and up). Tapping Rotate changes the wallpaper immediately using your auto-rotation source and target (favourites, collection, or live category; home, lock, or both), ignoring Wi-Fi/charging constraints like Rotate Now. The widget shows source, target, and next scheduled rotation when available. The arrow opens the app. If auto-rotation is not set up yet, tapping opens WallSync so you can configure it in Settings.

@@ -30,5 +30,17 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
       </activity>
+      <receiver
+        android:name=".wallpaper.WallSyncWidgetProvider"
+        android:exported="true"
+        android:label="@string/widget_title">
+        <intent-filter>
+            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            <action android:name="com.wallsync.widget.ROTATE" />
+        </intent-filter>
+        <meta-data
+            android:name="android.appwidget.provider"
+            android:resource="@xml/widget_wallsync_info" />
+      </receiver>
     </application>
 </manifest>
