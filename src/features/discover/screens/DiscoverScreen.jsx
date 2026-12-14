@@ -82,7 +82,7 @@ export function DiscoverScreen({ navigation }) {
         return [...prev, ...uniqueNext];
       });
 
-      setHasMore(resolveHasMore({ meta: result.meta, items: result.items, pageSize: PAGE_SIZE, isOfflineFallback: result.isOfflineFallback }));
+      setHasMore(resolveHasMore({ meta: result.meta, items: result.items, pageSize: PAGE_SIZE, isOfflineFallback: result.isOfflineFallback , page: targetPage }));
       setPage(targetPage);
     },
     [],
@@ -129,7 +129,7 @@ export function DiscoverScreen({ navigation }) {
   }, [selectedCategory, loadFeed]);
 
   const handleEndReached = useCallback(async () => {
-    if (loadingInitial || loadingMore || refreshing || !hasMore) {
+    if (loadingInitial || loadingMore || refreshing || !hasMore || page >= 100) {
       return;
     }
     setLoadingMore(true);
@@ -217,7 +217,7 @@ export function DiscoverScreen({ navigation }) {
         style={{ marginBottom: theme.spacing.md }}
       />
 
-      {isOfflineFallback && (
+      {(isOfflineFallback || warning) && (
         <GlassCard
           variant="glass"
           padding="sm"
@@ -230,8 +230,7 @@ export function DiscoverScreen({ navigation }) {
               color="warning"
               style={{ marginLeft: 8, flex: 1 }}
             >
-              Offline sample catalog active — live feed unavailable.
-              {warning ? ` (${warning})` : ''}
+              {warning || 'Offline sample catalog — live catalog unavailable.'}
             </AppText>
           </View>
         </GlassCard>

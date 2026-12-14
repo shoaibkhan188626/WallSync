@@ -1,4 +1,5 @@
 import { API_BASE_URL } from '../config/api';
+import { friendlyApiMessage } from '../utils/apiContract';
 const REQUEST_TIMEOUT_MS = 12000;
 
 export async function apiRequest(path, options = {}) {
@@ -19,11 +20,15 @@ export async function apiRequest(path, options = {}) {
     const payload = await response.json().catch(() => null);
 
     if (!response.ok || !payload?.ok) {
-      const message =
-        payload?.error?.message || `API request failed (${response.status})`;
-      const error = new Error(message);
+      const error = new Error('API request failed');
       error.status = response.status;
       error.code = payload?.error?.code || 'API_ERROR';
+      const retryAfter = Number(response.headers?.get?.('Retry-After'));
+      if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        error.retryAfterSeconds = retryAfter;
+      }
+      // Backend errors are generic now; map to friendly copy, no leaking.
+      error.message = friendlyApiMessage(error);
       throw error;
     }
 

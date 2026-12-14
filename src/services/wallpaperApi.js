@@ -1,5 +1,43 @@
 import { apiRequest } from './apiClient';
 import { MOCK_WALLPAPERS } from './mockWallpapers';
+import {
+  clampPage,
+  clampPageSize,
+  friendlyApiMessage,
+  normalizeCategory,
+  normalizeProvider,
+  sanitizeQuery,
+} from '../utils/apiContract';
+
+// Respect backend 429 Retry-After: do not hammer while cooling down.
+let rateLimitedUntil = 0;
+function cooldownError() {
+  const remaining = Math.ceil((rateLimitedUntil - Date.now()) / 1000);
+  if (remaining <= 0) return null;
+  const error = new Error('rate limited');
+  error.status = 429;
+  error.retryAfterSeconds = remaining;
+  error.message = friendlyApiMessage(error);
+  return error;
+}
+function noteRateLimit(error) {
+  if (error?.status === 429) {
+    const wait = Number(error.retryAfterSeconds) || 60;
+    rateLimitedUntil = Date.now() + wait * 1000;
+  }
+}
+function errorResult({ error, page, fallbackItems }) {
+  noteRateLimit(error);
+  const isValidation = error?.status === 400;
+  const items = isValidation ? [] : fallbackItems;
+  return {
+    items,
+    meta: { count: items.length, page, hasMore: false },
+    isOfflineFallback: !isValidation,
+    warning: friendlyApiMessage(error),
+    retryAfterSeconds: error?.retryAfterSeconds || null,
+  };
+}
 
 function filterMockCatalog({ category = 'all', provider = 'all', query = '' }) {
   const normalizedQuery = query.trim().toLowerCase();
@@ -34,7 +72,13 @@ export async function fetchDiscoverWallpapers({
   page = 1,
   pageSize = 20,
 } = {}) {
+  category = normalizeCategory(category);
+  provider = normalizeProvider(provider);
+  page = clampPage(page);
+  pageSize = clampPageSize(pageSize);
   try {
+    const blocked = cooldownError();
+    if (blocked) throw blocked;
     const params = new URLSearchParams({
       category,
       provider,
@@ -53,14 +97,11 @@ export async function fetchDiscoverWallpapers({
       isOfflineFallback: false,
     };
   } catch (error) {
-    const fallbackItems =
-      page === 1 ? filterMockCatalog({ category, provider }) : [];
-    return {
-      items: fallbackItems,
-      meta: { count: fallbackItems.length, page },
-      isOfflineFallback: true,
-      warning: error?.message || 'Using offline catalog',
-    };
+    return errorResult({
+      error,
+      page,
+      fallbackItems: page === 1 ? filterMockCatalog({ category, provider }) : [],
+    });
   }
 }
 
@@ -71,9 +112,16 @@ export async function searchRemoteWallpapers({
   page = 1,
   pageSize = 20,
 } = {}) {
+  query = sanitizeQuery(query);
+  category = normalizeCategory(category);
+  provider = normalizeProvider(provider);
+  page = clampPage(page);
+  pageSize = clampPageSize(pageSize);
   try {
+    const blocked = cooldownError();
+    if (blocked) throw blocked;
     const params = new URLSearchParams({
-      q: query.trim(),
+      q: query,
       category,
       provider,
       page: String(page),
@@ -91,14 +139,12 @@ export async function searchRemoteWallpapers({
       isOfflineFallback: false,
     };
   } catch (error) {
-    const fallbackItems =
-      page === 1 ? filterMockCatalog({ category, provider, query }) : [];
-    return {
-      items: fallbackItems,
-      meta: { count: fallbackItems.length, page },
-      isOfflineFallback: true,
-      warning: error?.message || 'Using offline catalog',
-    };
+    return errorResult({
+      error,
+      page,
+      fallbackItems:
+        page === 1 ? filterMockCatalog({ category, provider, query }) : [],
+    });
   }
 }
 
