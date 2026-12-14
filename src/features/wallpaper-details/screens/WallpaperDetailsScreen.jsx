@@ -408,7 +408,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           />
         )}
 
-        {Boolean(source.originalUrl) && !fullFailed && (
+        {Boolean(source.originalUrl) && source.originalUrl !== source.previewUrl && !fullFailed && (
           <Image
             source={{ uri: source.originalUrl,headers:IMAGE_HEADERS }}
             resizeMode="cover"

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View, TextInput, Pressable, StyleSheet } from 'react-native';
 import { Search, X } from 'lucide-react-native';
 import { useTheme } from '../../hooks/useTheme';
+import { MAX_QUERY_LENGTH } from '../../utils/apiContract';
 
 export function SearchInput({
   value,
@@ -77,6 +78,7 @@ export function SearchInput({
         returnKeyType="search"
         autoCapitalize="none"
         autoCorrect={false}
+        maxLength={MAX_QUERY_LENGTH}
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}
         style={[

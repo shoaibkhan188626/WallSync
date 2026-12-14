@@ -106,7 +106,7 @@ export function SearchScreen({ navigation }) {
       setIsOfflineFallback(Boolean(response.isOfflineFallback));
       setWarning(response.warning || null);
       setPage(targetPage);
-      setHasMore(resolveHasMore({ meta: response.meta, items: response.items, pageSize: PAGE_SIZE, isOfflineFallback: response.isOfflineFallback }));
+      setHasMore(resolveHasMore({ meta: response.meta, items: response.items, pageSize: PAGE_SIZE, isOfflineFallback: response.isOfflineFallback , page: targetPage }));
       setLoading(false);
       setLoadingMore(false);
     },
@@ -118,7 +118,7 @@ export function SearchScreen({ navigation }) {
   }, [runSearch]);
 
   const handleEndReached = () => {
-    if (loading || loadingMore || !hasMore) {
+    if (loading || loadingMore || !hasMore || page >= 100) {
       return;
     }
     runSearch({ targetPage: page + 1, replace: false });
@@ -134,7 +134,7 @@ export function SearchScreen({ navigation }) {
 
       <SearchInput
         value={query}
-        onChangeText={setQuery}
+        onChangeText={text => setQuery(text.slice(0, 100))}
         placeholder="Mountains, astrophotography, architecture..."
         style={{ marginBottom: theme.spacing.md }}
       />
@@ -186,7 +186,7 @@ export function SearchScreen({ navigation }) {
         })}
       </ScrollView>
 
-      {isOfflineFallback && (
+      {(isOfflineFallback || warning) && (
         <GlassCard
           variant="glass"
           padding="sm"
@@ -199,8 +199,7 @@ export function SearchScreen({ navigation }) {
               color="warning"
               style={{ marginLeft: 8, flex: 1 }}
             >
-              Offline sample catalog — live search unavailable.
-              {warning ? ` (${warning})` : ''}
+              {warning || 'Offline sample catalog — live catalog unavailable.'}
             </AppText>
           </View>
         </GlassCard>
