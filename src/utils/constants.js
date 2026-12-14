@@ -16,4 +16,7 @@ export const WALLPAPER_PROVIDERS = [
   { id: 'openverse', label: 'Openverse' },
   { id: 'wikimedia', label: 'Wikimedia' },
   { id: 'unsplash', label: 'Unsplash' },
+  { id: 'artic', label: 'Art Institute' },
+  { id: 'inaturalist', label: 'iNaturalist' },
+  { id: 'smithsonian', label: 'Smithsonian' },
 ];
