@@ -1,3 +1,21 @@
 <resources>
     <string name="app_name">WallSync</string>
+    <string name="widget_title">WallSync</string>
+    <string name="widget_rotate">Rotate</string>
+    <string name="widget_open">›</string>
+    <string name="widget_description">Tap to change your wallpaper now</string>
+    <string name="widget_not_configured">Tap to set up rotation</string>
+    <string name="widget_status">%1$s · %2$s</string>
+    <string name="widget_status_next">%1$s · %2$s · next %3$s</string>
+    <string name="widget_last_failed">Last rotation failed — tap to retry</string>
+    <string name="widget_rotating">Changing wallpaper…</string>
+    <string name="widget_setup_needed">Set up auto-rotation in WallSync first</string>
+    <string name="widget_source_favourites">Favourites</string>
+    <string name="widget_source_collection">Collection</string>
+    <string name="widget_target_home">Home</string>
+    <string name="widget_target_lock">Lock</string>
+    <string name="widget_target_both">Home + Lock</string>
+    <string name="widget_rotate_description">Change wallpaper now</string>
+    <string name="widget_open_description">Open WallSync</string>
+    <string name="widget_content_description">WallSync widget. %1$s. Tap to change wallpaper now.</string>
 </resources>

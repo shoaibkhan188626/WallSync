@@ -50,6 +50,7 @@ internal object AutomationStore {
       .putLong(KEY_LAST_RUN_AT, System.currentTimeMillis())
       .putString(KEY_LAST_ERROR, error)
       .apply()
+    WallSyncWidgetProvider.updateAll(context)
   }
 }
 
