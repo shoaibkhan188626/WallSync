@@ -114,6 +114,47 @@ function selectDevice() {
 }
 
 // --------------------------------------------------
+// SET UP PORT FORWARDING
+// --------------------------------------------------
+
+// The app talks to the local backend at 127.0.0.1:8787 in dev
+// (src/config/api.js) and Metro on 8081. adb reverse makes the
+// phone's localhost reach this machine, so no manual
+// `adb reverse tcp:8787 tcp:8787` is needed each session.
+const REVERSE_PORTS = [
+  { port: 8787, label: 'backend' },
+  { port: 8081, label: 'Metro' },
+];
+
+function setupPortForwarding(device) {
+  const forwarded = [];
+  const failed = [];
+
+  for (const { port, label } of REVERSE_PORTS) {
+    try {
+      adb(['-s', device, 'reverse', `tcp:${port}`, `tcp:${port}`]);
+      forwarded.push(`${port} (${label})`);
+    } catch (error) {
+      failed.push({ port, label });
+    }
+  }
+
+  if (forwarded.length > 0) {
+    console.log(`Port forwarding: ${forwarded.join(', ')}`);
+  }
+
+  // Non-fatal: wireless quirks shouldn't block the build. The app
+  // will just fail to reach the backend/Metro until forwarded.
+  for (const { port, label } of failed) {
+    console.warn(
+      `WARNING: adb reverse failed for ${port} (${label}). ` +
+        `Run it manually if the app can't connect:\n` +
+        `  adb -s ${device} reverse tcp:${port} tcp:${port}`,
+    );
+  }
+}
+
+// --------------------------------------------------
 // LAUNCH SCRCPY
 // --------------------------------------------------
 
@@ -173,6 +214,8 @@ function main() {
     console.log('\n--------------------------------');
     console.log(`Selected device: ${device}`);
     console.log('--------------------------------\n');
+
+    setupPortForwarding(device);
 
     launchScrcpy(device);
 
