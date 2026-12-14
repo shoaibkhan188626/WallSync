@@ -9,16 +9,20 @@ import {
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   SlidersHorizontal,
   ArrowUp,
   WifiOff,
+  RefreshCw,
+  ChevronRight,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
 import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import { resolveHasMore } from '../../../utils/pagination';
+import { loadAutomation } from '../../../services/automationService';
 import {
   ScreenContainer,
   SectionHeader,
@@ -51,6 +55,23 @@ export function DiscoverScreen({ navigation }) {
   const [isOfflineFallback, setIsOfflineFallback] = useState(false);
   const [warning, setWarning] = useState(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const [automation, setAutomation] = useState(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      loadAutomation()
+        .then(cfg => {
+          if (!cancelled) {
+            setAutomation(cfg);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, []),
+  );
 
   const listRef = useRef(null);
   const fabAnim = useRef(new Animated.Value(0)).current;
@@ -235,6 +256,28 @@ export function DiscoverScreen({ navigation }) {
           </View>
         </GlassCard>
       )}
+
+      <GlassCard
+        variant="glass"
+        padding="sm"
+        onPress={() => navigation.navigate('Settings')}
+        accessibilityLabel="Open auto-rotation settings"
+        style={{ marginBottom: theme.spacing.md }}
+      >
+        <View style={styles.badgeRow}>
+          <RefreshCw size={14} color={theme.colors.primary} />
+          <AppText variant="caption" style={{ marginLeft: 8, flex: 1 }}>
+            {automation?.enabled
+              ? `Auto-rotation on — every ${automation.intervalHours}h from ${
+                  automation.sourceType === 'category'
+                    ? `${automation.category} category`
+                    : automation.sourceType
+                } (${automation.target})`
+              : 'Auto-rotation off — schedule wallpaper changes in Settings'}
+          </AppText>
+          <ChevronRight size={15} color={theme.colors.textSecondary} />
+        </View>
+      </GlassCard>
 
       <SectionHeader
         title={isOfflineFallback ? 'Curated Offline Feed' : 'Live Curated Feed'}

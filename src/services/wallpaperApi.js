@@ -148,26 +148,10 @@ export async function searchRemoteWallpapers({
   }
 }
 
-export async function trackProviderDownload(wallpaper) {
-  if (!wallpaper?.source?.provider) {
-    return null;
-  }
-
-  try {
-    const response = await apiRequest(
-      `/v1/wallpapers/${encodeURIComponent(
-        wallpaper.source.provider,
-      )}/download`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          wallpaperId: wallpaper.id,
-          downloadUrl: wallpaper.source.downloadUrl,
-        }),
-      },
-    );
-    return response.data;
-  } catch {
-    return null;
-  }
+// TODO(reserved, backend P0 point 1): download tracking is intentionally
+// NOT wired. Do not send wallpaper.source.downloadUrl to the backend until
+// the SSRF host-check / Unsplash product decision is made by the owner.
+// This stays a no-op stub so callers can be added without that risk.
+export async function trackProviderDownload(_wallpaper) {
+  return null;
 }

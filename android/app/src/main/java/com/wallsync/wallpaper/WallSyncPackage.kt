@@ -8,7 +8,7 @@ import com.facebook.react.uimanager.ViewManager
 class WallSyncPackage : ReactPackage {
   override fun createNativeModules(
     reactContext: ReactApplicationContext
-  ): List<NativeModule> = listOf(WallSyncWallpaperModule(reactContext))
+  ): List<NativeModule> = listOf(WallSyncWallpaperModule(reactContext), WallSyncAutomationModule(reactContext))
 
   override fun createViewManagers(
     reactContext: ReactApplicationContext

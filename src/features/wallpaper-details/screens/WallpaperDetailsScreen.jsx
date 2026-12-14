@@ -30,13 +30,23 @@ import {
   Check,
   AlertCircle,
   ZoomIn,
+  Download,
+  SlidersHorizontal,
 } from 'lucide-react-native';
+import Svg, { Defs, RadialGradient, Stop, Rect } from 'react-native-svg';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import {
   applyWallpaperFromUri,
+  saveWallpaperToGallery,
   WALLPAPER_TARGETS,
 } from '../../../services/wallpaperService';
+import {
+  DEFAULT_EDITS,
+  describeEdits,
+  hasEdits,
+  normalizeEdits,
+} from '../../../utils/customization';
 import { CollectionPickerModal } from '../../collections/components/CollectionPickerModal';
 import {
   GlassCard,
@@ -44,6 +54,7 @@ import {
   AppButton,
   AppText,
   Divider,
+  SliderControl,
 } from '../../../components';
 
 const TARGET_OPTIONS = [
@@ -94,6 +105,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [pickerVisible, setPickerVisible] = useState(false);
   const [applySheetVisible, setApplySheetVisible] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [studioVisible, setStudioVisible] = useState(false);
+  const [edits, setEdits] = useState(DEFAULT_EDITS);
   const [fullLoaded, setFullLoaded] = useState(false);
   const [fullFailed, setFullFailed] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
@@ -337,6 +351,15 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const { source, license, metadata } = wallpaper;
   const primaryIconColor = isDark ? '#090B10' : '#FFFFFF';
 
+  const currentCrop = () => {
+    const g = gestureStateRef.current;
+    return {
+      scale: g.scale,
+      offsetX: screenWidth ? g.offsetX / screenWidth : 0,
+      offsetY: screenHeight ? g.offsetY / screenHeight : 0,
+    };
+  };
+
   const handleApplyTarget = async (targetKey, targetLabel) => {
     setApplySheetVisible(false);
     setApplying(true);
@@ -344,12 +367,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
     try {
       const targetUri = source.originalUrl || source.previewUrl;
-      const g = gestureStateRef.current;
-      await applyWallpaperFromUri(targetUri, targetKey, {
-        scale: g.scale,
-        offsetX: screenWidth ? g.offsetX / screenWidth : 0,
-        offsetY: screenHeight ? g.offsetY / screenHeight : 0,
-      });
+      await applyWallpaperFromUri(targetUri, targetKey, currentCrop(), edits);
       showStatus(`Applied to ${targetLabel}.`, 'success');
     } catch (error) {
       showStatus(error?.message || 'Failed to apply wallpaper.', 'danger');
@@ -357,6 +375,35 @@ export function WallpaperDetailsScreen({ route, navigation }) {
       setApplying(false);
     }
   };
+
+  // Phase 6: save to Pictures/WallSync. Unedited saves keep the original
+  // bytes; with studio edits the framed, edited render is saved instead.
+  const handleDownload = async () => {
+    setDownloading(true);
+    showStatus('Saving to gallery...', 'primary', false);
+    try {
+      const targetUri = source.originalUrl || source.previewUrl;
+      await saveWallpaperToGallery(targetUri, {
+        title: metadata.title,
+        provider: source.provider,
+        crop: currentCrop(),
+        edits,
+      });
+      showStatus(
+        hasEdits(edits)
+          ? 'Edited copy saved to Pictures/WallSync.'
+          : 'Saved to Pictures/WallSync.',
+        'success',
+      );
+    } catch (error) {
+      showStatus(error?.message || 'Failed to save wallpaper.', 'danger');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const updateEdit = (key, value) =>
+    setEdits(prev => normalizeEdits({ ...prev, [key]: value }));
 
 
   const imageDimensions = {
@@ -398,6 +445,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           <Image
             source={{ uri: source.previewUrl,headers:IMAGE_HEADERS }}
             resizeMode="cover"
+            blurRadius={edits.blur}
             onError={e => {
               showStatus(
                 `Preview load error: ${e.nativeEvent?.error || 'unknown'}`,
@@ -412,12 +460,51 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           <Image
             source={{ uri: source.originalUrl,headers:IMAGE_HEADERS }}
             resizeMode="cover"
+            blurRadius={edits.blur}
             onLoad={() => setFullLoaded(true)}
             onError={() => setFullFailed(true)}
             style={[imageDimensions, { opacity: fullLoaded ? 1 : 0 }]}
           />
         )}
       </Animated.View>
+
+      {/* Customization preview overlays (Phase 5). Dim and vignette match
+          the native render closely; contrast is approximated with a wash
+          overlay and blur via Image blurRadius — the applied/saved render
+          is computed natively and is exact. */}
+      {edits.dim > 0 && (
+        <View
+          pointerEvents="none"
+          style={[imageDimensions, { backgroundColor: '#000', opacity: edits.dim }]}
+        />
+      )}
+      {edits.contrast !== 1 && (
+        <View
+          pointerEvents="none"
+          style={[
+            imageDimensions,
+            edits.contrast > 1
+              ? { backgroundColor: '#000', opacity: (edits.contrast - 1) * 0.22 }
+              : { backgroundColor: '#FFF', opacity: (1 - edits.contrast) * 0.3 },
+          ]}
+        />
+      )}
+      {edits.vignette > 0 && (
+        <Svg
+          pointerEvents="none"
+          width={screenWidth}
+          height={screenHeight}
+          style={imageDimensions}
+        >
+          <Defs>
+            <RadialGradient id="wallsyncVignette" cx="50%" cy="50%" rx="75%" ry="75%">
+              <Stop offset="55%" stopColor="#000" stopOpacity="0" />
+              <Stop offset="100%" stopColor="#000" stopOpacity={String(edits.vignette)} />
+            </RadialGradient>
+          </Defs>
+          <Rect x="0" y="0" width={screenWidth} height={screenHeight} fill="url(#wallsyncVignette)" />
+        </Svg>
+      )}
 
       {/* Subtle Scrim (fades out when HUD is hidden) */}
       <Animated.View
@@ -612,14 +699,41 @@ export function WallpaperDetailsScreen({ route, navigation }) {
               ]}
             >
               <AppButton
-                title={applying ? 'Applying...' : 'Apply Wallpaper'}
+                title={applying ? 'Applying...' : 'Apply'}
                 variant="primary"
                 loading={applying}
                 leftIcon={<Wallpaper size={17} color={primaryIconColor} />}
                 onPress={() => setApplySheetVisible(true)}
                 style={styles.primaryAction}
               />
+              <AppButton
+                title={downloading ? 'Saving...' : 'Download'}
+                variant="glass"
+                loading={downloading}
+                leftIcon={<Download size={17} color={theme.colors.text} />}
+                onPress={handleDownload}
+                accessibilityLabel="Download to gallery"
+                style={styles.secondaryAction}
+              />
+              <AppButton
+                title="Customize"
+                variant="glass"
+                leftIcon={<SlidersHorizontal size={17} color={theme.colors.text} />}
+                onPress={() => setStudioVisible(true)}
+                accessibilityLabel="Open customization studio"
+                style={styles.secondaryAction}
+              />
             </View>
+            {hasEdits(edits) && (
+              <AppText
+                variant="caption"
+                color="textSecondary"
+                style={{ marginTop: theme.spacing.sm }}
+              >
+                Edits: {describeEdits(edits)} — applied and downloaded copies
+                include them; the original is unchanged.
+              </AppText>
+            )}
 
             <Divider spacing="lg" />
 
@@ -736,6 +850,114 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         </View>
       </Modal>
 
+      <Modal
+        visible={studioVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setStudioVisible(false)}
+      >
+        <View
+          style={[
+            styles.modalBackdrop,
+            styles.studioBackdrop,
+            { backgroundColor: theme.colors.overlay },
+          ]}
+        >
+          <GlassCard
+            variant="surface"
+            padding="lg"
+            radius="xl"
+            elevated
+            style={styles.applySheet}
+          >
+            <View style={styles.sheetHeader}>
+              <View>
+                <AppText variant="label" color="primary">
+                  CUSTOMIZATION STUDIO
+                </AppText>
+                <AppText variant="heading" style={{ marginTop: 2 }}>
+                  {describeEdits(edits)}
+                </AppText>
+              </View>
+              <IconButton
+                icon={<X size={18} color={theme.colors.text} />}
+                size="sm"
+                accessibilityLabel="Close customization studio"
+                onPress={() => setStudioVisible(false)}
+              />
+            </View>
+
+            <SliderControl
+              label="Dim"
+              value={edits.dim}
+              min={0}
+              max={0.85}
+              step={0.01}
+              formatValue={v => `${Math.round(v * 100)}%`}
+              onChange={v => updateEdit('dim', v)}
+            />
+            <SliderControl
+              label="Vignette"
+              value={edits.vignette}
+              min={0}
+              max={0.85}
+              step={0.01}
+              formatValue={v => `${Math.round(v * 100)}%`}
+              onChange={v => updateEdit('vignette', v)}
+            />
+            <SliderControl
+              label="Contrast"
+              value={edits.contrast}
+              min={0.5}
+              max={1.5}
+              step={0.01}
+              formatValue={v => `${Math.round(v * 100)}%`}
+              onChange={v => updateEdit('contrast', v)}
+            />
+            <SliderControl
+              label="Blur"
+              value={edits.blur}
+              min={0}
+              max={25}
+              step={0.5}
+              formatValue={v => `${Math.round(v)}`}
+              onChange={v => updateEdit('blur', v)}
+            />
+
+            <AppText
+              variant="caption"
+              color="textSecondary"
+              style={{ marginTop: theme.spacing.md }}
+            >
+              Framing: close the studio and pinch / pan the wallpaper, then
+              Apply or Download. Preview is approximate; the saved render is
+              exact and non-destructive.
+            </AppText>
+
+            <View
+              style={[
+                styles.actionRow,
+                { marginTop: theme.spacing.md, gap: theme.spacing.sm },
+              ]}
+            >
+              <AppButton
+                title="Reset"
+                variant="glass"
+                leftIcon={<RotateCcw size={16} color={theme.colors.text} />}
+                onPress={() => setEdits(DEFAULT_EDITS)}
+                style={styles.secondaryAction}
+              />
+              <AppButton
+                title="Done"
+                variant="primary"
+                onPress={() => setStudioVisible(false)}
+                style={styles.primaryAction}
+              />
+            </View>
+          </GlassCard>
+        </View>
+      </Modal>
+
       <CollectionPickerModal
         visible={pickerVisible}
         onClose={() => setPickerVisible(false)}
@@ -834,6 +1056,13 @@ const styles = StyleSheet.create({
   },
   primaryAction: {
     flex: 1,
+  },
+  secondaryAction: {
+    flex: 1,
+  },
+  studioBackdrop: {
+    justifyContent: 'flex-end',
+    paddingBottom: 16,
   },
   infoGrid: {
     flexDirection: 'row',

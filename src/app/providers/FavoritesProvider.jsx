@@ -215,6 +215,7 @@ export function FavoritesProvider({ children }) {
       deleteCollection,
       toggleWallpaperInCollection,
       getSavedWallpaperById,
+      savedWallpapersMap,
       isReady,
     }),
     [
@@ -227,6 +228,7 @@ export function FavoritesProvider({ children }) {
       deleteCollection,
       toggleWallpaperInCollection,
       getSavedWallpaperById,
+      savedWallpapersMap,
       isReady,
     ],
   );
