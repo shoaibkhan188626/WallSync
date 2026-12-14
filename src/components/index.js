@@ -6,6 +6,7 @@ export { SearchInput } from './ui/SearchInput';
 export { Divider } from './ui/Divider';
 export { WallpaperCard } from './ui/WallpaperCard';
 export { CategoryPillList } from './ui/CategoryPillList';
+export { ToneColorFilter } from './ui/ToneColorFilter';
 export { SliderControl } from './ui/SliderControl';
 export {WallpaperGridSkeleton} from './ui/WallpaperGridSkeleton'
 

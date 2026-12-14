@@ -1,4 +1,9 @@
-import { WALLPAPER_CATEGORIES, WALLPAPER_PROVIDERS } from './constants';
+import {
+  WALLPAPER_CATEGORIES,
+  WALLPAPER_COLORS,
+  WALLPAPER_PROVIDERS,
+  WALLPAPER_TONES,
+} from './constants';
 
 // Backend contract (wallsync_backend validation.js): keep in sync.
 export const MAX_QUERY_LENGTH = 100;
@@ -10,6 +15,8 @@ const SEED_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 const CATEGORY_IDS = new Set(WALLPAPER_CATEGORIES.map(c => c.id));
 const PROVIDER_IDS = new Set(WALLPAPER_PROVIDERS.map(p => p.id));
+const TONE_IDS = new Set(WALLPAPER_TONES.map(t => t.id));
+const COLOR_IDS = new Set(WALLPAPER_COLORS.map(c => c.id));
 
 export function clampPage(page) {
   const value = Number(page);
@@ -35,6 +42,27 @@ export function normalizeCategory(category) {
 export function normalizeProvider(provider) {
   const id = String(provider || 'all').toLowerCase();
   return PROVIDER_IDS.has(id) ? id : 'all';
+}
+
+/**
+ * Phase B tone filter (backend contract): 'all' | 'dark' | 'amoled'.
+ * Anything else collapses to 'all', which callers omit from the
+ * request — an invalid tone is never sent.
+ */
+export function normalizeTone(tone) {
+  const id = String(tone || 'all').toLowerCase();
+  return TONE_IDS.has(id) ? id : 'all';
+}
+
+/**
+ * Phase B colour filter (backend contract): one of the nine colour
+ * ids, or null for unfiltered. 'all', empty and invalid values all
+ * collapse to null, which callers omit — never sent.
+ */
+export function normalizeColor(color) {
+  if (typeof color !== 'string') return null;
+  const id = color.trim().toLowerCase();
+  return COLOR_IDS.has(id) ? id : null;
 }
 
 /**
