@@ -1,3 +1,10 @@
+# WallSync
+
+> **Release TODO:** set `PRODUCTION_API_BASE_URL` in `src/config/api.js`
+> to the deployed backend URL before shipping. The committed value is a
+> placeholder (`https://YOUR-WALLSYNC-API.example.com`), not a live
+> service. Development builds use the local backend on port 8787.
+
 This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
 
 # Getting Started

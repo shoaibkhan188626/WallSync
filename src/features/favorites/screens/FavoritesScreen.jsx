@@ -19,7 +19,6 @@ import {
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
-import { MOCK_WALLPAPERS } from '../../../services/mockWallpapers';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -38,6 +37,7 @@ export function FavoritesScreen({ navigation }) {
     isFavorite,
     toggleFavorite,
     collections = [],
+    getSavedWallpaperById,
     createCollection,
     renameCollection,
     deleteCollection,
@@ -63,10 +63,8 @@ export function FavoritesScreen({ navigation }) {
 
     if (!Array.isArray(ids)) return [];
 
-    return ids
-      .map(id => MOCK_WALLPAPERS.find(item => item.id === id))
-      .filter(Boolean);
-  }, [selectedCollectionId, favoriteIds, activeCollection]);
+    return ids.map(id => getSavedWallpaperById(id)).filter(Boolean);
+  }, [selectedCollectionId, favoriteIds, activeCollection, getSavedWallpaperById]);
 
   const handleCreateCollection = () => {
     const created = createCollection(newCollectionName);
@@ -382,7 +380,7 @@ export function FavoritesScreen({ navigation }) {
           <WallpaperCard
             wallpaper={item}
             isFavorite={isFavorite(item.id)}
-            onToggleFavorite={toggleFavorite}
+            onToggleFavorite={() => toggleFavorite(item)}
             onPress={openDetails}
             style={styles.gridItem}
           />
