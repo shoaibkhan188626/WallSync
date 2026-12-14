@@ -108,6 +108,13 @@ class WallSyncAutomationModule(
         )
         putString("lastUrl", prefs.getString(AutomationStore.KEY_LAST_URL, null))
         putString("lastError", prefs.getString(AutomationStore.KEY_LAST_ERROR, null))
+        // Target of the stored payload, so JS history sync can record
+        // which screens the last rotation applied to.
+        putString(
+          "target",
+          AutomationStore.readPayload(reactApplicationContext)
+            ?.optString("target", "both")
+        )
       }
       promise.resolve(map)
     } catch (e: Throwable) {

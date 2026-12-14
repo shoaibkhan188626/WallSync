@@ -9,6 +9,7 @@ import {
   Pressable,
   Animated,
   PanResponder,
+  Linking,
   useWindowDimensions,
   StyleSheet,
 } from 'react-native';
@@ -32,6 +33,7 @@ import {
   ZoomIn,
   Download,
   SlidersHorizontal,
+  ExternalLink,
 } from 'lucide-react-native';
 import Svg, { Defs, RadialGradient, Stop, Rect } from 'react-native-svg';
 import { useTheme } from '../../../hooks/useTheme';
@@ -48,6 +50,8 @@ import {
   normalizeEdits,
 } from '../../../utils/customization';
 import { CollectionPickerModal } from '../../collections/components/CollectionPickerModal';
+import { recordApply } from '../../../services/historyService';
+import { buildAttribution } from '../../../utils/attribution';
 import {
   GlassCard,
   IconButton,
@@ -107,6 +111,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [applying, setApplying] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [studioVisible, setStudioVisible] = useState(false);
+  const [attributionVisible, setAttributionVisible] = useState(false);
   const [edits, setEdits] = useState(DEFAULT_EDITS);
   const [fullLoaded, setFullLoaded] = useState(false);
   const [fullFailed, setFullFailed] = useState(false);
@@ -351,6 +356,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
   const liked = isFavorite(wallpaper.id);
   const { source, license, metadata } = wallpaper;
+  const attribution = buildAttribution(wallpaper);
   const primaryIconColor = isDark ? '#090B10' : '#FFFFFF';
 
   const currentCrop = () => {
@@ -369,7 +375,16 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
     try {
       const targetUri = source.originalUrl || source.previewUrl;
-      await applyWallpaperFromUri(targetUri, targetKey, currentCrop(), edits);
+      const crop = currentCrop();
+      await applyWallpaperFromUri(targetUri, targetKey, crop, edits);
+      // Phase A history: fire-and-forget, never block the apply result.
+      recordApply({
+        wallpaper,
+        target: targetKey,
+        crop,
+        edits,
+        origin: 'manual',
+      }).catch(() => {});
       showStatus(`Applied to ${targetLabel}.`, 'success');
     } catch (error) {
       showStatus(error?.message || 'Failed to apply wallpaper.', 'danger');
@@ -761,7 +776,15 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             <Divider spacing="lg" />
 
             <View style={styles.infoGrid}>
-              <View style={styles.infoItem}>
+              <Pressable
+                onPress={() => setAttributionVisible(true)}
+                accessibilityRole="button"
+                accessibilityLabel={`Licence and attribution: ${license.type}`}
+                style={({ pressed }) => [
+                  styles.infoItem,
+                  pressed && styles.pressedDim,
+                ]}
+              >
                 <ShieldCheck size={16} color={theme.colors.success} />
                 <View style={{ marginLeft: theme.spacing.xs, flex: 1 }}>
                   <AppText variant="label">LICENSE</AppText>
@@ -770,10 +793,10 @@ export function WallpaperDetailsScreen({ route, navigation }) {
                     color="text"
                     style={{ marginTop: 2 }}
                   >
-                    {license.type}
+                    {license.type} · Attribution
                   </AppText>
                 </View>
-              </View>
+              </Pressable>
 
               <View style={styles.infoItem}>
                 <Maximize2 size={16} color={theme.colors.accent} />
@@ -868,6 +891,95 @@ export function WallpaperDetailsScreen({ route, navigation }) {
                   </View>
                 </Pressable>
               ))}
+            </View>
+          </GlassCard>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={attributionVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAttributionVisible(false)}
+      >
+        <View
+          style={[
+            styles.modalBackdrop,
+            { backgroundColor: theme.colors.overlay },
+          ]}
+        >
+          <GlassCard
+            variant="surface"
+            padding="lg"
+            radius="xl"
+            elevated
+            style={styles.applySheet}
+          >
+            <View style={styles.sheetHeader}>
+              <View>
+                <AppText variant="label" color="primary">
+                  LICENCE & ATTRIBUTION
+                </AppText>
+                <AppText variant="heading" style={styles.sheetTitle}>
+                  Credit
+                </AppText>
+              </View>
+              <IconButton
+                icon={<X size={18} color={theme.colors.text} />}
+                size="sm"
+                accessibilityLabel="Close attribution"
+                onPress={() => setAttributionVisible(false)}
+              />
+            </View>
+
+            {attribution.rows.map(row => (
+              <View
+                key={row.label}
+                style={{ marginTop: theme.spacing.sm }}
+              >
+                <AppText variant="label">{row.label.toUpperCase()}</AppText>
+                <AppText variant="caption" color="text" style={styles.sheetTitle}>
+                  {row.value}
+                </AppText>
+              </View>
+            ))}
+
+            {attribution.attributionRequired && (
+              <AppText
+                variant="caption"
+                color="textSecondary"
+                style={{ marginTop: theme.spacing.md }}
+              >
+                This licence requires crediting the creator when the
+                wallpaper is shared or redistributed.
+              </AppText>
+            )}
+
+            <View style={{ marginTop: theme.spacing.lg, gap: theme.spacing.xs }}>
+              {attribution.licenceUrl && (
+                <AppButton
+                  title="View licence"
+                  variant="glass"
+                  leftIcon={<ExternalLink size={16} color={theme.colors.text} />}
+                  onPress={() =>
+                    Linking.openURL(attribution.licenceUrl).catch(
+                      () => {},
+                    )
+                  }
+                />
+              )}
+              {attribution.attributionUrl && (
+                <AppButton
+                  title="View source"
+                  variant="glass"
+                  leftIcon={<ExternalLink size={16} color={theme.colors.text} />}
+                  onPress={() =>
+                    Linking.openURL(
+                      attribution.attributionUrl,
+                    ).catch(() => {})
+                  }
+                />
+              )}
             </View>
           </GlassCard>
         </View>
@@ -1096,6 +1208,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
   },
+  pressedDim: { opacity: 0.7 },
+  sheetTitle: { marginTop: 2 },
   modalBackdrop: {
     flex: 1,
     justifyContent: 'center',
