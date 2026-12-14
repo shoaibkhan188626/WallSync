@@ -109,7 +109,7 @@ describe('Phase 7 automation logic', () => {
       category: 'bogus', wifiOnly: 1,
     })).toEqual({
       enabled: true, target: 'both', intervalHours: 24, sourceType: 'favourites',
-      collectionId: null, category: 'nature', wifiOnly: true, chargingOnly: false,
+      collectionId: null, category: 'nature', wifiOnly: true, chargingOnly: false, mode: 'sequential',
     });
     expect(normalizeAutomation({ intervalHours: 6 }).intervalHours).toBe(6);
   });

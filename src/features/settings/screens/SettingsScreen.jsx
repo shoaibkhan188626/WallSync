@@ -1,8 +1,9 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
-import { Moon, Sun, Smartphone, ShieldCheck } from 'lucide-react-native';
+import { Moon, Sun, Smartphone, ShieldCheck, Scale, ChevronRight } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { AutomationPanel } from '../../automation/components/AutomationPanel';
+import { HistoryPanel } from '../../history/components/HistoryPanel';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -18,7 +19,7 @@ const THEME_OPTIONS = [
   { key: 'system', label: 'System', icon: Smartphone },
 ];
 
-export function SettingsScreen() {
+export function SettingsScreen({ navigation }) {
   const { theme, themePreference, setThemeMode } = useTheme();
 
   return (
@@ -75,6 +76,41 @@ export function SettingsScreen() {
       <Divider spacing="xl" />
 
       <SectionHeader
+        title="History"
+        subtitle="Recently applied wallpapers — tap to reapply, or undo the last change"
+      />
+
+      <HistoryPanel />
+
+      <Divider spacing="xl" />
+
+      <SectionHeader
+        title="About"
+        subtitle="Where wallpapers come from and under what licence"
+      />
+
+      <GlassCard
+        variant="surface"
+        onPress={() => navigation.navigate('Licences')}
+        accessibilityLabel="Licences and attribution"
+      >
+        <View style={styles.row}>
+          <Scale size={20} color={theme.colors.primary} />
+          <View style={[styles.flex, { marginLeft: theme.spacing.sm }]}>
+            <AppText variant="bodyMedium" weight="semibold">
+              Licences & attribution
+            </AppText>
+            <AppText variant="caption" style={styles.cardSubtitle}>
+              Provider licences and creator credits
+            </AppText>
+          </View>
+          <ChevronRight size={18} color={theme.colors.textSecondary} />
+        </View>
+      </GlassCard>
+
+      <Divider spacing="xl" />
+
+      <SectionHeader
         title="Wallpaper Engine"
         subtitle="Native Android wallpaper application"
       />
@@ -108,4 +144,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  flex: { flex: 1 },
+  cardSubtitle: { marginTop: 2 },
 });

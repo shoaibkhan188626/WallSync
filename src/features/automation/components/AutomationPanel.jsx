@@ -7,6 +7,7 @@ import { API_BASE_URL } from '../../../config/api';
 import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
 import {
   AUTOMATION_INTERVALS_HOURS,
+  AUTOMATION_MODE_OPTIONS,
   buildAutomationPayload,
   normalizeAutomation,
   validateAutomation,
@@ -243,6 +244,23 @@ export function AutomationPanel() {
           onSelect={category => applyConfig({ ...config, category })}
         />
       )}
+
+      <AppText variant="label" style={styles.sectionLabel}>
+        MODE
+      </AppText>
+      <ChipRow
+        theme={theme}
+        options={AUTOMATION_MODE_OPTIONS}
+        selectedKey={config.mode}
+        onSelect={mode => applyConfig({ ...config, mode })}
+      />
+      <AppText
+        variant="caption"
+        color="textSecondary"
+        style={{ marginTop: theme.spacing.xs }}
+      >
+        {AUTOMATION_MODE_OPTIONS.find(o => o.key === config.mode)?.description}
+      </AppText>
 
       <Divider spacing="md" />
       <View style={styles.row}>

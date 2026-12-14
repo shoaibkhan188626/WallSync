@@ -8,6 +8,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useTheme } from '../../hooks/useTheme';
 import { MainTabNavigator } from './MainTabNavigator';
 import { WallpaperDetailsScreen } from '../../features/wallpaper-details/screens/WallpaperDetailsScreen';
+import { LicencesScreen } from '../../features/settings/screens/LicencesScreen';
 
 const Stack = createNativeStackNavigator();
 
@@ -41,6 +42,11 @@ export function RootNavigator() {
         }}
       >
         <Stack.Screen name="MainTabs" component={MainTabNavigator} />
+        <Stack.Screen
+          name="Licences"
+          component={LicencesScreen}
+          options={{ animation: 'slide_from_right' }}
+        />
         <Stack.Screen
           name="WallpaperDetails"
           component={WallpaperDetailsScreen}

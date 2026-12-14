@@ -27,6 +27,7 @@ internal object AutomationStore {
   const val KEY_LAST_URL = "last_url"
   const val KEY_LAST_RUN_AT = "last_run_at"
   const val KEY_LAST_ERROR = "last_error"
+  const val KEY_SHUFFLE_BAG = "shuffle_bag_json"
 
   fun storePayload(context: Context, payloadJson: String) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -43,13 +44,24 @@ internal object AutomationStore {
     }
   }
 
-  fun recordResult(context: Context, index: Int, url: String?, error: String?) {
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+  fun recordResult(
+    context: Context,
+    index: Int,
+    url: String?,
+    error: String?,
+    bagJson: String? = null
+  ) {
+    val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
       .putInt(KEY_LAST_INDEX, index)
       .putString(KEY_LAST_URL, url)
       .putLong(KEY_LAST_RUN_AT, System.currentTimeMillis())
       .putString(KEY_LAST_ERROR, error)
-      .apply()
+    // Shuffle bag is only advanced on a successful apply (bagJson is
+    // passed only then), so a failed download does not consume a turn.
+    if (bagJson != null) {
+      editor.putString(KEY_SHUFFLE_BAG, bagJson)
+    }
+    editor.apply()
     WallSyncWidgetProvider.updateAll(context)
   }
 }
@@ -86,18 +98,24 @@ class WallpaperRotationWorker(
     )
     val lastIndex = prefs.getInt(AutomationStore.KEY_LAST_INDEX, -1)
     val lastUrl = prefs.getString(AutomationStore.KEY_LAST_URL, null)
-    var index = (lastIndex + 1).mod(candidates.size)
-    if (candidates.size > 1 && candidates[index] == lastUrl) {
-      index = (index + 1) % candidates.size
-    }
-    val url = candidates[index]
+    // Phase A modes; missing mode (older payload) = sequential, as before.
+    val pick = RotationPicker.pick(
+      mode = payload.optString("mode", "sequential"),
+      candidates = candidates,
+      lastIndex = lastIndex,
+      lastUrl = lastUrl,
+      bagJson = prefs.getString(AutomationStore.KEY_SHUFFLE_BAG, null),
+      signature = RotationPicker.sourceSignature(payload)
+    ) ?: return Result.failure()
+    val index = pick.index
+    val url = pick.url
 
     return try {
       WallpaperEngine.applyWallpaper(
         applicationContext, url, target,
         WallpaperEngine.Crop(), WallpaperEngine.Edits()
       )
-      AutomationStore.recordResult(applicationContext, index, url, null)
+      AutomationStore.recordResult(applicationContext, index, url, null, pick.bagJson)
       Result.success()
     } catch (e: WallpaperException) {
       AutomationStore.recordResult(
