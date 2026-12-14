@@ -34,7 +34,6 @@ import {
   GlassCard,
   AppText,
   IconButton,
-  SearchInput,
   CategoryPillList,
   ToneColorFilter,
   WallpaperCard,
@@ -308,6 +307,8 @@ export function DiscoverScreen({ navigation }) {
 
   const renderHeader = () => (
     <View>
+      {/* No search field here: the dedicated Search tab owns search.
+          The sliders button still jumps there for filtered search. */}
       <View style={styles.headerRow}>
         <View style={styles.titleBlock}>
           <AppText variant="label" color="textSecondary" style={styles.eyebrow}>
@@ -317,11 +318,6 @@ export function DiscoverScreen({ navigation }) {
             Discover
           </AppText>
         </View>
-        <SearchInput
-          placeholder="Search"
-          onPress={() => navigation.navigate('Search')}
-          style={styles.headerSearch}
-        />
         <IconButton
           icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
           accessibilityLabel="Open search filters"
@@ -527,20 +523,17 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 10,
     paddingTop: 8,
     paddingBottom: 14,
   },
   titleBlock: {
-    flexShrink: 0,
+    flex: 1,
   },
   eyebrow: {
     letterSpacing: 1.1,
     marginBottom: 2,
-  },
-  headerSearch: {
-    flex: 1,
-    height: 44,
   },
   retryButton: {
     alignSelf: 'center',
