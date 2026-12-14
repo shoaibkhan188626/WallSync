@@ -19,17 +19,21 @@ import {
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
-import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
+import {
+  WALLPAPER_CATEGORIES,
+  WALLPAPER_PROVIDERS,
+} from '../../../utils/constants';
+import { resolveEmptyFeedState } from '../../../utils/feedState';
 import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import { resolveHasMore } from '../../../utils/pagination';
 import { loadAutomation } from '../../../services/automationService';
 import {
   ScreenContainer,
   SectionHeader,
+  AppButton,
   GlassCard,
   AppText,
   IconButton,
-  SearchInput,
   CategoryPillList,
   ToneColorFilter,
   WallpaperCard,
@@ -57,6 +61,10 @@ export function DiscoverScreen({ navigation }) {
   // browsing AMOLED nature can hop to AMOLED space in one tap.
   const [selectedTone, setSelectedTone] = useState('all');
   const [selectedColor, setSelectedColor] = useState(null);
+  // Source filter, same contract as Search: 'all' = every provider
+  // (param omitted), otherwise one provider id. Persists across
+  // category switches, refresh and load-more like tone/colour.
+  const [selectedProvider, setSelectedProvider] = useState('all');
   const [wallpapers, setWallpapers] = useState([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
@@ -66,6 +74,7 @@ export function DiscoverScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [isOfflineFallback, setIsOfflineFallback] = useState(false);
+  const [fetchFailed, setFetchFailed] = useState(false);
   const [warning, setWarning] = useState(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [automation, setAutomation] = useState(null);
@@ -89,7 +98,11 @@ export function DiscoverScreen({ navigation }) {
   const listRef = useRef(null);
   const fabAnim = useRef(new Animated.Value(0)).current;
   const activeCategoryRef = useRef(selectedCategory);
-  const activeFiltersRef = useRef({ tone: selectedTone, color: selectedColor });
+  const activeFiltersRef = useRef({
+    tone: selectedTone,
+    color: selectedColor,
+    provider: selectedProvider,
+  });
   const previousCategoryRef = useRef(selectedCategory);
   // Current refresh seed: null = unseeded (cached) feed. Pagination
   // reuses it so pages don't reshuffle mid-scroll; category switch
@@ -101,6 +114,7 @@ export function DiscoverScreen({ navigation }) {
       targetCategory,
       targetTone,
       targetColor,
+      targetProvider,
       targetPage,
       replace = false,
     }) => {
@@ -108,6 +122,7 @@ export function DiscoverScreen({ navigation }) {
         category: targetCategory,
         tone: targetTone,
         color: targetColor,
+        provider: targetProvider,
         page: targetPage,
         pageSize: PAGE_SIZE,
         seed: feedSeedRef.current,
@@ -117,12 +132,14 @@ export function DiscoverScreen({ navigation }) {
       if (
         activeCategoryRef.current !== targetCategory ||
         activeFiltersRef.current.tone !== targetTone ||
-        activeFiltersRef.current.color !== targetColor
+        activeFiltersRef.current.color !== targetColor ||
+        activeFiltersRef.current.provider !== targetProvider
       ) {
         return;
       }
 
       setIsOfflineFallback(Boolean(result.isOfflineFallback));
+      setFetchFailed(Boolean(result.fetchFailed));
       setWarning(result.warning || null);
 
       setWallpapers(prev => {
@@ -149,7 +166,11 @@ export function DiscoverScreen({ navigation }) {
   // generates a fresh one. Filters persist across categories.
   useEffect(() => {
     activeCategoryRef.current = selectedCategory;
-    activeFiltersRef.current = { tone: selectedTone, color: selectedColor };
+    activeFiltersRef.current = {
+      tone: selectedTone,
+      color: selectedColor,
+      provider: selectedProvider,
+    };
     if (previousCategoryRef.current !== selectedCategory) {
       previousCategoryRef.current = selectedCategory;
       feedSeedRef.current = null;
@@ -167,6 +188,7 @@ export function DiscoverScreen({ navigation }) {
         targetCategory: selectedCategory,
         targetTone: selectedTone,
         targetColor: selectedColor,
+        targetProvider: selectedProvider,
         targetPage: 1,
         replace: true,
       });
@@ -182,7 +204,7 @@ export function DiscoverScreen({ navigation }) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedCategory, selectedTone, selectedColor, loadFeed]);
+  }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
 
   const handleRefresh = useCallback(async () => {
     feedSeedRef.current = generateFeedSeed();
@@ -191,11 +213,26 @@ export function DiscoverScreen({ navigation }) {
       targetCategory: selectedCategory,
       targetTone: selectedTone,
       targetColor: selectedColor,
+      targetProvider: selectedProvider,
       targetPage: 1,
       replace: true,
     });
     setRefreshing(false);
-  }, [selectedCategory, selectedTone, selectedColor, loadFeed]);
+  }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
+
+  // Retry after a failed fetch: same selection, same seed, page 1.
+  const handleRetry = useCallback(async () => {
+    setSwitchingFeed(true);
+    await loadFeed({
+      targetCategory: selectedCategory,
+      targetTone: selectedTone,
+      targetColor: selectedColor,
+      targetProvider: selectedProvider,
+      targetPage: 1,
+      replace: true,
+    });
+    setSwitchingFeed(false);
+  }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
 
   const handleEndReached = useCallback(async () => {
     if (loadingInitial || loadingMore || refreshing || !hasMore || page >= 100) {
@@ -206,6 +243,7 @@ export function DiscoverScreen({ navigation }) {
       targetCategory: selectedCategory,
       targetTone: selectedTone,
       targetColor: selectedColor,
+      targetProvider: selectedProvider,
       targetPage: page + 1,
       replace: false,
     });
@@ -218,6 +256,7 @@ export function DiscoverScreen({ navigation }) {
     selectedCategory,
     selectedTone,
     selectedColor,
+    selectedProvider,
     page,
     loadFeed,
   ]);
@@ -246,7 +285,11 @@ export function DiscoverScreen({ navigation }) {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   };
 
-  const hasToneColorFilter = selectedTone !== 'all' || Boolean(selectedColor);
+  const hasFilter =
+    selectedTone !== 'all' ||
+    Boolean(selectedColor) ||
+    selectedProvider !== 'all';
+  const emptyState = resolveEmptyFeedState({ fetchFailed, hasFilter });
 
   const openDetails = wallpaper => {
     navigation.navigate('WallpaperDetails', { wallpaper });
@@ -264,6 +307,8 @@ export function DiscoverScreen({ navigation }) {
 
   const renderHeader = () => (
     <View>
+      {/* No search field here: the dedicated Search tab owns search.
+          The sliders button still jumps there for filtered search. */}
       <View style={styles.headerRow}>
         <View style={styles.titleBlock}>
           <AppText variant="label" color="textSecondary" style={styles.eyebrow}>
@@ -273,11 +318,6 @@ export function DiscoverScreen({ navigation }) {
             Discover
           </AppText>
         </View>
-        <SearchInput
-          placeholder="Search"
-          onPress={() => navigation.navigate('Search')}
-          style={styles.headerSearch}
-        />
         <IconButton
           icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
           accessibilityLabel="Open search filters"
@@ -289,6 +329,14 @@ export function DiscoverScreen({ navigation }) {
         categories={WALLPAPER_CATEGORIES}
         selectedId={selectedCategory}
         onSelect={setSelectedCategory}
+        style={{ marginBottom: theme.spacing.sm }}
+      />
+
+      <CategoryPillList
+        categories={WALLPAPER_PROVIDERS}
+        selectedId={selectedProvider}
+        onSelect={setSelectedProvider}
+        accessibilityLabelPrefix="Provider"
         style={{ marginBottom: theme.spacing.sm }}
       />
 
@@ -391,21 +439,24 @@ export function DiscoverScreen({ navigation }) {
           !loadingInitial && !switchingFeed ? (
             <GlassCard variant="glass" padding="xl">
               <AppText variant="subheading" align="center">
-                {hasToneColorFilter
-                  ? 'No wallpapers match these filters'
-                  : 'No wallpapers found'}
+                {emptyState.title}
               </AppText>
               <AppText
                 variant="caption"
                 align="center"
                 style={{ marginTop: theme.spacing.xs }}
               >
-                {hasToneColorFilter && isOfflineFallback
-                  ? 'Tone and colour filtering needs the live catalog — offline samples are not classified.'
-                  : hasToneColorFilter
-                    ? 'Try a different tone or colour, or clear the filters above.'
-                    : 'Try another category or pull to refresh.'}
+                {emptyState.body}
               </AppText>
+              {emptyState.showRetry && (
+                <AppButton
+                  title="Retry"
+                  variant="glass"
+                  size="sm"
+                  onPress={handleRetry}
+                  style={[styles.retryButton, { marginTop: theme.spacing.md }]}
+                />
+              )}
             </GlassCard>
           ) : null
         }
@@ -472,20 +523,20 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 10,
     paddingTop: 8,
     paddingBottom: 14,
   },
   titleBlock: {
-    flexShrink: 0,
+    flex: 1,
   },
   eyebrow: {
     letterSpacing: 1.1,
     marginBottom: 2,
   },
-  headerSearch: {
-    flex: 1,
-    height: 44,
+  retryButton: {
+    alignSelf: 'center',
   },
   badgeRow: {
     flexDirection: 'row',

@@ -9,6 +9,8 @@
     <string name="widget_status_next">%1$s · %2$s · next %3$s</string>
     <string name="widget_last_failed">Last rotation failed — tap to retry</string>
     <string name="widget_rotating">Changing wallpaper…</string>
+    <string name="rotation_success">Wallpaper rotated</string>
+    <string name="rotation_failed">Wallpaper rotation failed</string>
     <string name="widget_setup_needed">Set up auto-rotation in WallSync first</string>
     <string name="widget_source_favourites">Favourites</string>
     <string name="widget_source_collection">Collection</string>

@@ -3,9 +3,13 @@ package com.wallsync.wallpaper
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.widget.Toast
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import com.wallsync.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -29,6 +33,16 @@ import java.util.Calendar
  * local candidates use per-item luminance from the payload), and
  * scheduled runs can pause while battery saver is on. Manual rotates
  * (KEY_MANUAL input data, set by RotationRequests) always run.
+ *
+ * Outcome toasts: manual triggers (widget tap, QS tile, in-app
+ * Rotate Now — all enqueue through RotationRequests with
+ * KEY_MANUAL) toast success and failure, since the user just asked
+ * and is watching for the change. Scheduled runs toast failure
+ * only; a success toast every interval would be spam. Retries and
+ * the battery-saver pause toast nothing (not a final outcome).
+ * Text toasts posted from the background can be delayed or
+ * suppressed by some Android versions/OEM skins, so the widget
+ * status line remains the durable record.
  */
 internal object AutomationStore {
   const val PREFS_NAME = "wallsync_automation"
@@ -84,8 +98,14 @@ class WallpaperRotationWorker(
   private data class Candidate(val url: String, val luminance: Double?)
 
   override fun doWork(): Result {
+    // Read before the payload check so even a missing-payload manual
+    // tap gets its failure toast.
+    val manual = inputData.getBoolean(KEY_MANUAL, false)
     val payload = AutomationStore.readPayload(applicationContext)
-      ?: return Result.failure()
+      ?: run {
+        toastOutcome(manual, success = false)
+        return Result.failure()
+      }
 
     val target = payload.optString("target", "both")
     val sourceType = payload.optString("sourceType", "favourites")
@@ -103,7 +123,6 @@ class WallpaperRotationWorker(
 
     // Phase D battery-saver pause: scheduled runs only. Manual
     // Rotate Now / widget / tile taps always run.
-    val manual = inputData.getBoolean(KEY_MANUAL, false)
     if (!manual && payload.optBoolean("pauseOnBatterySaver", false) &&
       isBatterySaverOn(applicationContext)
     ) {
@@ -140,6 +159,7 @@ class WallpaperRotationWorker(
         applicationContext, -1, null,
         "No wallpapers available for rotation source \"$sourceType\"."
       )
+      toastOutcome(manual, success = false)
       return Result.failure()
     }
 
@@ -153,7 +173,10 @@ class WallpaperRotationWorker(
       signature = RotationPicker.sourceSignature(payload),
       preferDark = night,
       luminanceByUrl = candidateItems.associate { it.url to it.luminance }
-    ) ?: return Result.failure()
+    ) ?: run {
+      toastOutcome(manual, success = false)
+      return Result.failure()
+    }
     val index = pick.index
     val url = pick.url
 
@@ -163,6 +186,7 @@ class WallpaperRotationWorker(
         WallpaperEngine.Crop(), WallpaperEngine.Edits()
       )
       AutomationStore.recordResult(applicationContext, index, url, null, pick.bagJson)
+      toastOutcome(manual, success = true)
       Result.success()
     } catch (e: WallpaperException) {
       AutomationStore.recordResult(
@@ -171,15 +195,35 @@ class WallpaperRotationWorker(
       // Transient download problems are worth a WorkManager retry with
       // backoff; everything else waits for the next scheduled run.
       if (e.code == "DOWNLOAD_FAILED" && runAttemptCount < MAX_RETRIES) {
+        // Not final yet — no toast until retries are exhausted.
         Result.retry()
       } else {
+        toastOutcome(manual, success = false)
         Result.failure()
       }
     } catch (e: Throwable) {
       AutomationStore.recordResult(
         applicationContext, lastIndex, lastUrl, e.message ?: "Rotation failed."
       )
+      toastOutcome(manual, success = false)
       Result.failure()
+    }
+  }
+
+  /**
+   * Success/failure toast for a finished rotation. Manual triggers
+   * always toast; scheduled runs toast failure only (success stays
+   * silent to avoid interval spam). No title is included: rotation
+   * candidates carry only a URL, so there is no honest title to
+   * show. Posted on the main looper — doWork runs on a background
+   * thread and Toast requires a Looper thread.
+   */
+  private fun toastOutcome(manual: Boolean, success: Boolean) {
+    if (!manual && success) return
+    val messageRes =
+      if (success) R.string.rotation_success else R.string.rotation_failed
+    Handler(Looper.getMainLooper()).post {
+      Toast.makeText(applicationContext, messageRes, Toast.LENGTH_SHORT).show()
     }
   }
 
