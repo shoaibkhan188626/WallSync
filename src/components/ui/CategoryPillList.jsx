@@ -3,7 +3,13 @@ import { ScrollView, Pressable, StyleSheet } from 'react-native';
 import { useTheme } from '../../hooks/useTheme';
 import { AppText } from './AppText';
 
-export function CategoryPillList({ categories, selectedId, onSelect, style }) {
+export function CategoryPillList({
+  categories,
+  selectedId,
+  onSelect,
+  style,
+  accessibilityLabelPrefix = 'Category',
+}) {
   const { theme, isDark } = useTheme();
 
   return (
@@ -22,7 +28,7 @@ export function CategoryPillList({ categories, selectedId, onSelect, style }) {
             key={item.id}
             onPress={() => onSelect(item.id)}
             accessibilityRole="button"
-            accessibilityLabel={`Category ${item.label}`}
+            accessibilityLabel={`${accessibilityLabelPrefix} ${item.label}`}
             accessibilityState={{ selected: isSelected }}
             style={[
               styles.pill,

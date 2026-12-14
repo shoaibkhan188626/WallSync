@@ -31,6 +31,7 @@ import {
   IconButton,
   SearchInput,
   CategoryPillList,
+  ToneColorFilter,
   WallpaperCard,
   WallpaperGridSkeleton,
 } from '../../../components';
@@ -51,11 +52,16 @@ export function DiscoverScreen({ navigation }) {
   const insets = useSafeAreaInsets();
 
   const [selectedCategory, setSelectedCategory] = useState('all');
+  // Phase B tone/colour filters. They persist across category
+  // switches (only the refresh seed is category-scoped), so a user
+  // browsing AMOLED nature can hop to AMOLED space in one tap.
+  const [selectedTone, setSelectedTone] = useState('all');
+  const [selectedColor, setSelectedColor] = useState(null);
   const [wallpapers, setWallpapers] = useState([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [loadingInitial, setLoadingInitial] = useState(true);
-  const [switchingCategory, setSwitchingCategory] = useState(false);
+  const [switchingFeed, setSwitchingFeed] = useState(false);
   const hasLoadedRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -83,21 +89,36 @@ export function DiscoverScreen({ navigation }) {
   const listRef = useRef(null);
   const fabAnim = useRef(new Animated.Value(0)).current;
   const activeCategoryRef = useRef(selectedCategory);
+  const activeFiltersRef = useRef({ tone: selectedTone, color: selectedColor });
+  const previousCategoryRef = useRef(selectedCategory);
   // Current refresh seed: null = unseeded (cached) feed. Pagination
   // reuses it so pages don't reshuffle mid-scroll; category switch
   // clears it so a fresh category starts on the fast cached feed.
   const feedSeedRef = useRef(null);
 
   const loadFeed = useCallback(
-    async ({ targetCategory, targetPage, replace = false }) => {
+    async ({
+      targetCategory,
+      targetTone,
+      targetColor,
+      targetPage,
+      replace = false,
+    }) => {
       const result = await fetchDiscoverWallpapers({
         category: targetCategory,
+        tone: targetTone,
+        color: targetColor,
         page: targetPage,
         pageSize: PAGE_SIZE,
         seed: feedSeedRef.current,
       });
 
-      if (activeCategoryRef.current !== targetCategory) {
+      // Drop stale responses: category or filters moved on mid-flight.
+      if (
+        activeCategoryRef.current !== targetCategory ||
+        activeFiltersRef.current.tone !== targetTone ||
+        activeFiltersRef.current.color !== targetColor
+      ) {
         return;
       }
 
@@ -121,27 +142,38 @@ export function DiscoverScreen({ navigation }) {
     [],
   );
 
+  // Category or tone/colour change: back to page 1, replace the
+  // feed. The refresh seed clears only on a category switch (fresh
+  // category = fast cached feed); a filter change keeps the seed so
+  // the shuffled order stays consistent, and pull-to-refresh always
+  // generates a fresh one. Filters persist across categories.
   useEffect(() => {
     activeCategoryRef.current = selectedCategory;
-    feedSeedRef.current = null;
+    activeFiltersRef.current = { tone: selectedTone, color: selectedColor };
+    if (previousCategoryRef.current !== selectedCategory) {
+      previousCategoryRef.current = selectedCategory;
+      feedSeedRef.current = null;
+    }
     let isCancelled = false;
 
     const bootstrap = async () => {
       if (hasLoadedRef.current) {
-        setSwitchingCategory(true);
+        setSwitchingFeed(true);
       } else {
         setLoadingInitial(true);
       }
       setHasMore(true);
       await loadFeed({
         targetCategory: selectedCategory,
+        targetTone: selectedTone,
+        targetColor: selectedColor,
         targetPage: 1,
         replace: true,
       });
       if (!isCancelled) {
         hasLoadedRef.current = true;
         setLoadingInitial(false);
-        setSwitchingCategory(false);
+        setSwitchingFeed(false);
       }
     };
 
@@ -150,18 +182,20 @@ export function DiscoverScreen({ navigation }) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedCategory, loadFeed]);
+  }, [selectedCategory, selectedTone, selectedColor, loadFeed]);
 
   const handleRefresh = useCallback(async () => {
     feedSeedRef.current = generateFeedSeed();
     setRefreshing(true);
     await loadFeed({
       targetCategory: selectedCategory,
+      targetTone: selectedTone,
+      targetColor: selectedColor,
       targetPage: 1,
       replace: true,
     });
     setRefreshing(false);
-  }, [selectedCategory, loadFeed]);
+  }, [selectedCategory, selectedTone, selectedColor, loadFeed]);
 
   const handleEndReached = useCallback(async () => {
     if (loadingInitial || loadingMore || refreshing || !hasMore || page >= 100) {
@@ -170,6 +204,8 @@ export function DiscoverScreen({ navigation }) {
     setLoadingMore(true);
     await loadFeed({
       targetCategory: selectedCategory,
+      targetTone: selectedTone,
+      targetColor: selectedColor,
       targetPage: page + 1,
       replace: false,
     });
@@ -180,6 +216,8 @@ export function DiscoverScreen({ navigation }) {
     refreshing,
     hasMore,
     selectedCategory,
+    selectedTone,
+    selectedColor,
     page,
     loadFeed,
   ]);
@@ -207,6 +245,8 @@ export function DiscoverScreen({ navigation }) {
   const scrollToTop = () => {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   };
+
+  const hasToneColorFilter = selectedTone !== 'all' || Boolean(selectedColor);
 
   const openDetails = wallpaper => {
     navigation.navigate('WallpaperDetails', { wallpaper });
@@ -249,6 +289,14 @@ export function DiscoverScreen({ navigation }) {
         categories={WALLPAPER_CATEGORIES}
         selectedId={selectedCategory}
         onSelect={setSelectedCategory}
+        style={{ marginBottom: theme.spacing.sm }}
+      />
+
+      <ToneColorFilter
+        tone={selectedTone}
+        onToneChange={setSelectedTone}
+        color={selectedColor}
+        onColorChange={setSelectedColor}
         style={{ marginBottom: theme.spacing.md }}
       />
 
@@ -298,7 +346,7 @@ export function DiscoverScreen({ navigation }) {
         subtitle={`${wallpapers.length} high-resolution photographs`}
       />
 
-      {(loadingInitial || switchingCategory) && (
+      {(loadingInitial || switchingFeed) && (
         <View accessibilityLabel="Loading wallpapers">
           <WallpaperGridSkeleton count={6} />
         </View>
@@ -321,7 +369,7 @@ export function DiscoverScreen({ navigation }) {
     <ScreenContainer>
       <FlatList
         ref={listRef}
-        data={loadingInitial || switchingCategory ? [] : wallpapers}
+        data={loadingInitial || switchingFeed ? [] : wallpapers}
         keyExtractor={item => item.id}
         numColumns={2}
         showsVerticalScrollIndicator={false}
@@ -339,7 +387,28 @@ export function DiscoverScreen({ navigation }) {
         }
         ListHeaderComponent={renderHeader()}
         ListFooterComponent={renderFooter()}
-        ListEmptyComponent={!loadingInitial && !switchingCategory ? (<GlassCard variant="glass" padding="xl"><AppText variant="subheading" align="center">No wallpapers found</AppText><AppText variant="caption" align="center" style={{marginTop: theme.spacing.xs}}>Try another category or pull to refresh.</AppText></GlassCard>) : null}
+        ListEmptyComponent={
+          !loadingInitial && !switchingFeed ? (
+            <GlassCard variant="glass" padding="xl">
+              <AppText variant="subheading" align="center">
+                {hasToneColorFilter
+                  ? 'No wallpapers match these filters'
+                  : 'No wallpapers found'}
+              </AppText>
+              <AppText
+                variant="caption"
+                align="center"
+                style={{ marginTop: theme.spacing.xs }}
+              >
+                {hasToneColorFilter && isOfflineFallback
+                  ? 'Tone and colour filtering needs the live catalog — offline samples are not classified.'
+                  : hasToneColorFilter
+                    ? 'Try a different tone or colour, or clear the filters above.'
+                    : 'Try another category or pull to refresh.'}
+              </AppText>
+            </GlassCard>
+          ) : null
+        }
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,

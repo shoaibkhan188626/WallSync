@@ -20,3 +20,24 @@ export const WALLPAPER_PROVIDERS = [
   { id: 'inaturalist', label: 'iNaturalist' },
   { id: 'smithsonian', label: 'Smithsonian' },
 ];
+
+// Phase B tone/colour filters (backend /v1/discover + /v1/search
+// contract): tone 'all' and colour null mean unfiltered and are
+// omitted from the request rather than sent.
+export const WALLPAPER_TONES = [
+  { id: 'all', label: 'All' },
+  { id: 'dark', label: 'Dark' },
+  { id: 'amoled', label: 'AMOLED' },
+];
+
+export const WALLPAPER_COLORS = [
+  { id: 'black', label: 'Black', swatch: '#0B0B0D' },
+  { id: 'white', label: 'White', swatch: '#FFFFFF' },
+  { id: 'red', label: 'Red', swatch: '#E5484D' },
+  { id: 'orange', label: 'Orange', swatch: '#F0762B' },
+  { id: 'yellow', label: 'Yellow', swatch: '#F5C518' },
+  { id: 'green', label: 'Green', swatch: '#30A46C' },
+  { id: 'blue', label: 'Blue', swatch: '#3E7BFA' },
+  { id: 'purple', label: 'Purple', swatch: '#8E4EC6' },
+  { id: 'pink', label: 'Pink', swatch: '#E93D82' },
+];

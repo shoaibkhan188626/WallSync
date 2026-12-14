@@ -26,6 +26,7 @@ import {
   AppText,
   SearchInput,
   CategoryPillList,
+  ToneColorFilter,
   WallpaperCard,
   WallpaperGridSkeleton,
 } from '../../../components';
@@ -41,6 +42,8 @@ export function SearchScreen({ navigation }) {
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedProvider, setSelectedProvider] = useState('all');
+  const [selectedTone, setSelectedTone] = useState('all');
+  const [selectedColor, setSelectedColor] = useState(null);
 
   const [results, setResults] = useState([]);
   const [page, setPage] = useState(1);
@@ -63,7 +66,9 @@ export function SearchScreen({ navigation }) {
   const hasActiveFilter =
     Boolean(debouncedQuery) ||
     selectedCategory !== 'all' ||
-    selectedProvider !== 'all';
+    selectedProvider !== 'all' ||
+    selectedTone !== 'all' ||
+    Boolean(selectedColor);
 
   const runSearch = useCallback(
     async ({ targetPage = 1, replace = true } = {}) => {
@@ -84,6 +89,8 @@ export function SearchScreen({ navigation }) {
         query: debouncedQuery,
         category: selectedCategory,
         provider: selectedProvider,
+        tone: selectedTone,
+        color: selectedColor,
         page: targetPage,
         pageSize: PAGE_SIZE,
       });
@@ -110,7 +117,14 @@ export function SearchScreen({ navigation }) {
       setLoading(false);
       setLoadingMore(false);
     },
-    [hasActiveFilter, debouncedQuery, selectedCategory, selectedProvider],
+    [
+      hasActiveFilter,
+      debouncedQuery,
+      selectedCategory,
+      selectedProvider,
+      selectedTone,
+      selectedColor,
+    ],
   );
 
   useEffect(() => {
@@ -150,7 +164,7 @@ export function SearchScreen({ navigation }) {
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.providerRow}
-        style={{ marginBottom: theme.spacing.lg }}
+        style={{ marginBottom: theme.spacing.sm }}
       >
         {WALLPAPER_PROVIDERS.map(provider => {
           const isSelected = provider.id === selectedProvider;
@@ -185,6 +199,14 @@ export function SearchScreen({ navigation }) {
           );
         })}
       </ScrollView>
+
+      <ToneColorFilter
+        tone={selectedTone}
+        onToneChange={setSelectedTone}
+        color={selectedColor}
+        onColorChange={setSelectedColor}
+        style={{ marginBottom: theme.spacing.lg }}
+      />
 
       {(isOfflineFallback || warning) && (
         <GlassCard
@@ -258,7 +280,7 @@ export function SearchScreen({ navigation }) {
           >
             {hasActiveFilter
               ? 'Try clearing filters or broadening your search term.'
-              : 'Filter by category, source provider, or enter a subject above.'}
+              : 'Filter by category, source, tone or colour, or enter a subject above.'}
           </AppText>
         </View>
       </GlassCard>

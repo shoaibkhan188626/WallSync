@@ -5,7 +5,9 @@ import {
   clampPageSize,
   friendlyApiMessage,
   normalizeCategory,
+  normalizeColor,
   normalizeProvider,
+  normalizeTone,
   normalizeSeed,
   sanitizeQuery,
   seededShuffle,
@@ -71,12 +73,16 @@ function filterMockCatalog({ category = 'all', provider = 'all', query = '' }) {
 export async function fetchDiscoverWallpapers({
   category = 'all',
   provider = 'all',
+  tone = 'all',
+  color = null,
   page = 1,
   pageSize = 20,
   seed = null,
 } = {}) {
   category = normalizeCategory(category);
   provider = normalizeProvider(provider);
+  tone = normalizeTone(tone);
+  color = normalizeColor(color);
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
   seed = normalizeSeed(seed);
@@ -94,6 +100,14 @@ export async function fetchDiscoverWallpapers({
     if (seed) {
       params.set('seed', seed);
     }
+    // Tone/colour are omitted when unfiltered (absent = unfiltered
+    // in the backend contract); invalid values never reach here.
+    if (tone !== 'all') {
+      params.set('tone', tone);
+    }
+    if (color) {
+      params.set('color', color);
+    }
 
     const response = await apiRequest(`/v1/discover?${params.toString()}`);
     const liveItems = response.data || [];
@@ -109,9 +123,13 @@ export async function fetchDiscoverWallpapers({
     return errorResult({
       error,
       page,
-      // Offline refresh should still visibly change the feed.
+      // Offline refresh should still visibly change the feed. With a
+      // tone/colour filter active there is no honest mock fallback
+      // (samples are not tone/colour classified), so stay empty and
+      // let the warning banner explain instead of showing unfiltered
+      // samples as if they matched.
       fallbackItems:
-        page === 1
+        page === 1 && tone === 'all' && !color
           ? seededShuffle(filterMockCatalog({ category, provider }), seed)
           : [],
     });
@@ -122,12 +140,16 @@ export async function searchRemoteWallpapers({
   query = '',
   category = 'all',
   provider = 'all',
+  tone = 'all',
+  color = null,
   page = 1,
   pageSize = 20,
 } = {}) {
   query = sanitizeQuery(query);
   category = normalizeCategory(category);
   provider = normalizeProvider(provider);
+  tone = normalizeTone(tone);
+  color = normalizeColor(color);
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
   try {
@@ -140,6 +162,12 @@ export async function searchRemoteWallpapers({
       page: String(page),
       pageSize: String(pageSize),
     });
+    if (tone !== 'all') {
+      params.set('tone', tone);
+    }
+    if (color) {
+      params.set('color', color);
+    }
 
     const response = await apiRequest(`/v1/search?${params.toString()}`);
     const liveItems = response.data || [];
@@ -155,8 +183,12 @@ export async function searchRemoteWallpapers({
     return errorResult({
       error,
       page,
+      // Same honesty rule as discover: no unfiltered mock samples
+      // presented as tone/colour matches.
       fallbackItems:
-        page === 1 ? filterMockCatalog({ category, provider, query }) : [],
+        page === 1 && tone === 'all' && !color
+          ? filterMockCatalog({ category, provider, query })
+          : [],
     });
   }
 }

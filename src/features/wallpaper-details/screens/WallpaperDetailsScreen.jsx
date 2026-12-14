@@ -50,6 +50,7 @@ import {
   normalizeEdits,
 } from '../../../utils/customization';
 import { CollectionPickerModal } from '../../collections/components/CollectionPickerModal';
+import { SimilarWallpapersRail } from '../components/SimilarWallpapersRail';
 import { recordApply } from '../../../services/historyService';
 import { buildAttribution } from '../../../utils/attribution';
 import {
@@ -697,6 +698,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
       >
         <ScrollView
           showsVerticalScrollIndicator={false}
+          // Cap the sheet so the similar rail scrolls within it
+          // instead of covering the wallpaper.
+          style={{ maxHeight: screenHeight * 0.72 }}
           contentContainerStyle={[
             styles.sheetScroll,
             {
@@ -813,6 +817,20 @@ export function WallpaperDetailsScreen({ route, navigation }) {
               </View>
             </View>
           </GlassCard>
+
+          {/* Below actions/metadata, inside the sheet scroll view:
+              never overlaps the image pinch/pan canvas. push (not
+              navigate) so each similar wallpaper stacks a fresh
+              Details and Back returns here. */}
+          <SimilarWallpapersRail
+            wallpaper={wallpaper}
+            onPress={item =>
+              navigation.push('WallpaperDetails', { wallpaper: item })
+            }
+            isFavorite={isFavorite}
+            onToggleFavorite={item => isReady && toggleFavorite(item)}
+            style={{ marginTop: theme.spacing.md }}
+          />
         </ScrollView>
       </Animated.View>
 
