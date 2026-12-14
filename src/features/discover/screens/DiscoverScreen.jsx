@@ -21,7 +21,6 @@ import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import { resolveHasMore } from '../../../utils/pagination';
 import {
   ScreenContainer,
-  ScreenHeader,
   SectionHeader,
   GlassCard,
   AppText,
@@ -45,6 +44,8 @@ export function DiscoverScreen({ navigation }) {
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [loadingInitial, setLoadingInitial] = useState(true);
+  const [switchingCategory, setSwitchingCategory] = useState(false);
+  const hasLoadedRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [isOfflineFallback, setIsOfflineFallback] = useState(false);
@@ -92,7 +93,11 @@ export function DiscoverScreen({ navigation }) {
     let isCancelled = false;
 
     const bootstrap = async () => {
-      setLoadingInitial(true);
+      if (hasLoadedRef.current) {
+        setSwitchingCategory(true);
+      } else {
+        setLoadingInitial(true);
+      }
       setHasMore(true);
       await loadFeed({
         targetCategory: selectedCategory,
@@ -100,7 +105,9 @@ export function DiscoverScreen({ navigation }) {
         replace: true,
       });
       if (!isCancelled) {
+        hasLoadedRef.current = true;
         setLoadingInitial(false);
+        setSwitchingCategory(false);
       }
     };
 
@@ -182,29 +189,32 @@ export function DiscoverScreen({ navigation }) {
 
   const renderHeader = () => (
     <View>
-      <ScreenHeader
-        subtitle="WallSync Studio"
-        title="Discover"
-        rightAction={
-          <IconButton
-            icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
-            accessibilityLabel="Open search filters"
-            onPress={() => navigation.navigate('Search')}
-          />
-        }
-      />
-
-      <SearchInput
-        placeholder="Search photography, cameras, places..."
-        onPress={() => navigation.navigate('Search')}
-        style={{ marginBottom: theme.spacing.md }}
-      />
+      <View style={styles.headerRow}>
+        <View style={styles.titleBlock}>
+          <AppText variant="label" color="textSecondary" style={styles.eyebrow}>
+            WALLSYNC STUDIO
+          </AppText>
+          <AppText variant="title" numberOfLines={1}>
+            Discover
+          </AppText>
+        </View>
+        <SearchInput
+          placeholder="Search"
+          onPress={() => navigation.navigate('Search')}
+          style={styles.headerSearch}
+        />
+        <IconButton
+          icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
+          accessibilityLabel="Open search filters"
+          onPress={() => navigation.navigate('Search')}
+        />
+      </View>
 
       <CategoryPillList
         categories={WALLPAPER_CATEGORIES}
         selectedId={selectedCategory}
         onSelect={setSelectedCategory}
-        style={{ marginBottom: theme.spacing.lg }}
+        style={{ marginBottom: theme.spacing.md }}
       />
 
       {isOfflineFallback && (
@@ -232,7 +242,11 @@ export function DiscoverScreen({ navigation }) {
         subtitle={`${wallpapers.length} high-resolution photographs`}
       />
 
-      {loadingInitial && <WallpaperGridSkeleton count={6} />}
+      {(loadingInitial || switchingCategory) && (
+        <View accessibilityLabel="Loading wallpapers">
+          <WallpaperGridSkeleton count={6} />
+        </View>
+      )}
     </View>
   );
 
@@ -251,7 +265,7 @@ export function DiscoverScreen({ navigation }) {
     <ScreenContainer>
       <FlatList
         ref={listRef}
-        data={loadingInitial ? [] : wallpapers}
+        data={loadingInitial || switchingCategory ? [] : wallpapers}
         keyExtractor={item => item.id}
         numColumns={2}
         showsVerticalScrollIndicator={false}
@@ -269,7 +283,7 @@ export function DiscoverScreen({ navigation }) {
         }
         ListHeaderComponent={renderHeader()}
         ListFooterComponent={renderFooter()}
-        ListEmptyComponent={!loadingInitial ? (<GlassCard variant="glass" padding="xl"><AppText variant="subheading" align="center">No wallpapers found</AppText><AppText variant="caption" align="center" style={{marginTop: theme.spacing.xs}}>Try another category or pull to refresh.</AppText></GlassCard>) : null}
+        ListEmptyComponent={!loadingInitial && !switchingCategory ? (<GlassCard variant="glass" padding="xl"><AppText variant="subheading" align="center">No wallpapers found</AppText><AppText variant="caption" align="center" style={{marginTop: theme.spacing.xs}}>Try another category or pull to refresh.</AppText></GlassCard>) : null}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
@@ -319,7 +333,7 @@ export function DiscoverScreen({ navigation }) {
             variant="label"
             weight="semibold"
             color="text"
-            style={{ marginLeft: 5, fontSize: 11 }}
+            style={{ marginLeft: 5, fontSize: 12 }}
           >
             Top
           </AppText>
@@ -330,6 +344,24 @@ export function DiscoverScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 8,
+    paddingBottom: 14,
+  },
+  titleBlock: {
+    flexShrink: 0,
+  },
+  eyebrow: {
+    letterSpacing: 1.1,
+    marginBottom: 2,
+  },
+  headerSearch: {
+    flex: 1,
+    height: 44,
+  },
   badgeRow: {
     flexDirection: 'row',
     alignItems: 'center',

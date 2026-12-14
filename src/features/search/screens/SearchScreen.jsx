@@ -177,7 +177,7 @@ export function SearchScreen({ navigation }) {
               <AppText
                 variant="label"
                 color={isSelected ? 'primary' : 'textSecondary'}
-                style={{ fontSize: 11 }}
+                style={{ fontSize: 12 }}
               >
                 {provider.label}
               </AppText>

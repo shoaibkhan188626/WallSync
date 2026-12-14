@@ -5,6 +5,8 @@ import {
   ScrollView,
   TextInput,
   Pressable,
+  Modal,
+  Alert,
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -50,6 +52,7 @@ export function FavoritesScreen({ navigation }) {
   const [newCollectionName, setNewCollectionName] = useState('');
   const [renamingId, setRenamingId] = useState(null);
   const [renameText, setRenameText] = useState('');
+  const [menuCollection, setMenuCollection] = useState(null);
 
   const activeCollection = useMemo(
     () => collections.find(col => col.id === selectedCollectionId) || null,
@@ -87,6 +90,22 @@ export function FavoritesScreen({ navigation }) {
     }
     setRenamingId(null);
     setRenameText('');
+  };
+
+  const confirmDeleteCollection = col => {
+    setMenuCollection(null);
+    Alert.alert(
+      'Delete collection?',
+      `"${col.name}" will be removed. Wallpapers stay in All Favorites.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => handleDeleteCollection(col.id),
+        },
+      ],
+    );
   };
 
   const handleDeleteCollection = colId => {
@@ -162,7 +181,7 @@ export function FavoritesScreen({ navigation }) {
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.collectionStrip}
-        style={{ marginBottom: theme.spacing.lg }}
+        style={{ marginBottom: theme.spacing.xs }}
       >
         <Pressable
           onPress={() => setSelectedCollectionId('favorites')}
@@ -210,9 +229,24 @@ export function FavoritesScreen({ navigation }) {
             <Pressable
               key={col.id}
               onPress={() => setSelectedCollectionId(col.id)}
+              onLongPress={() => setMenuCollection(col)}
+              delayLongPress={350}
               accessibilityRole="button"
               accessibilityLabel={`Collection ${col.name}`}
+              accessibilityHint="Long-press to rename or delete this collection"
               accessibilityState={{ selected: active }}
+              accessibilityActions={[
+                { name: 'rename', label: 'Rename collection' },
+                { name: 'delete', label: 'Delete collection' },
+              ]}
+              onAccessibilityAction={event => {
+                if (event.nativeEvent.actionName === 'rename') {
+                  setSelectedCollectionId(col.id);
+                  startRename(col);
+                } else if (event.nativeEvent.actionName === 'delete') {
+                  confirmDeleteCollection(col);
+                }
+              }}
               style={[
                 styles.collectionChip,
                 {
@@ -245,66 +279,53 @@ export function FavoritesScreen({ navigation }) {
         })}
       </ScrollView>
 
-      {activeCollection && (
+      {collections.length > 0 && (
+        <AppText
+          variant="caption"
+          color="textMuted"
+          style={{ marginBottom: theme.spacing.md }}
+        >
+          Long-press a collection to rename or delete it.
+        </AppText>
+      )}
+
+      {activeCollection && renamingId === activeCollection.id && (
         <GlassCard
           variant="glass"
           padding="sm"
           style={{ marginBottom: theme.spacing.md }}
         >
-          {renamingId === activeCollection.id ? (
-            <View style={styles.inlineRow}>
-              <TextInput
-                value={renameText}
-                onChangeText={setRenameText}
-                autoFocus
-                returnKeyType="done"
-                onSubmitEditing={commitRename}
-                style={[
-                  styles.inlineInput,
-                  {
-                    color: theme.colors.text,
-                    fontSize: theme.typography.sizes.sm,
-                  },
-                ]}
-              />
-              <IconButton
-                icon={<Check size={16} color={theme.colors.success} />}
-                size="sm"
-                variant="ghost"
-                accessibilityLabel="Save name"
-                onPress={commitRename}
-              />
-              <IconButton
-                icon={<X size={16} color={theme.colors.textSecondary} />}
-                size="sm"
-                variant="ghost"
-                accessibilityLabel="Cancel rename"
-                onPress={() => setRenamingId(null)}
-              />
-            </View>
-          ) : (
-            <View style={styles.manageBar}>
-              <AppText variant="caption" color="textSecondary">
-                Manage "{activeCollection.name}"
-              </AppText>
-              <View style={styles.manageActions}>
-                <IconButton
-                  icon={<Pencil size={15} color={theme.colors.text} />}
-                  size="sm"
-                  variant="ghost"
-                  accessibilityLabel="Rename collection"
-                  onPress={() => startRename(activeCollection)}
-                />
-                <IconButton
-                  icon={<Trash2 size={15} color={theme.colors.danger} />}
-                  size="sm"
-                  variant="ghost"
-                  accessibilityLabel="Delete collection"
-                  onPress={() => handleDeleteCollection(activeCollection.id)}
-                />
-              </View>
-            </View>
-          )}
+          <View style={styles.inlineRow}>
+            <TextInput
+              value={renameText}
+              onChangeText={setRenameText}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={commitRename}
+              accessibilityLabel="Collection name"
+              style={[
+                styles.inlineInput,
+                {
+                  color: theme.colors.text,
+                  fontSize: theme.typography.sizes.sm,
+                },
+              ]}
+            />
+            <IconButton
+              icon={<Check size={16} color={theme.colors.success} />}
+              size="sm"
+              variant="ghost"
+              accessibilityLabel="Save name"
+              onPress={commitRename}
+            />
+            <IconButton
+              icon={<X size={16} color={theme.colors.textSecondary} />}
+              size="sm"
+              variant="ghost"
+              accessibilityLabel="Cancel rename"
+              onPress={() => setRenamingId(null)}
+            />
+          </View>
         </GlassCard>
       )}
 
@@ -393,6 +414,64 @@ export function FavoritesScreen({ navigation }) {
           />
         )}
       />
+      <Modal
+        visible={Boolean(menuCollection)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuCollection(null)}
+      >
+        <Pressable
+          style={[styles.menuBackdrop, { backgroundColor: theme.colors.overlay }]}
+          onPress={() => setMenuCollection(null)}
+          accessibilityLabel="Close collection menu"
+        >
+          <GlassCard
+            variant="surface"
+            padding="lg"
+            radius="xl"
+            elevated
+            style={styles.menuSheet}
+          >
+            <AppText variant="subheading" numberOfLines={1}>
+              {menuCollection?.name}
+            </AppText>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Rename collection"
+              style={styles.menuItem}
+              onPress={() => {
+                if (menuCollection) {
+                  setSelectedCollectionId(menuCollection.id);
+                  startRename(menuCollection);
+                }
+                setMenuCollection(null);
+              }}
+            >
+              <Pencil size={17} color={theme.colors.text} />
+              <AppText variant="bodyMedium" style={{ marginLeft: 10 }}>
+                Rename
+              </AppText>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Delete collection"
+              style={styles.menuItem}
+              onPress={() => menuCollection && confirmDeleteCollection(menuCollection)}
+            >
+              <Trash2 size={17} color={theme.colors.danger} />
+              <AppText variant="bodyMedium" color="danger" style={{ marginLeft: 10 }}>
+                Delete
+              </AppText>
+            </Pressable>
+            <AppButton
+              title="Cancel"
+              variant="ghost"
+              onPress={() => setMenuCollection(null)}
+              style={{ marginTop: theme.spacing.sm }}
+            />
+          </GlassCard>
+        </Pressable>
+      </Modal>
     </ScreenContainer>
   );
 }
@@ -420,15 +499,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     includeFontPadding: false,
   },
-  manageBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingLeft: 8,
+  menuBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    padding: 16,
   },
-  manageActions: {
+  menuSheet: {
+    width: '100%',
+  },
+  menuItem: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 52,
+    paddingHorizontal: 4,
   },
   columnWrapper: {
     justifyContent: 'space-between',

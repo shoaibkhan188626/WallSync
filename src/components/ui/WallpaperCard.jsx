@@ -141,7 +141,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   providerText: {
-    fontSize: 9.5,
+    fontSize: 12,
     letterSpacing: 0.8,
   },
   favoriteBtn: {
@@ -157,7 +157,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   photographer: {
-    fontSize: 10.5,
+    fontSize: 12,
     marginTop: 2,
     fontWeight: '400',
   },

@@ -249,6 +249,6 @@ const styles = StyleSheet.create({
   },
   label: {
     marginTop: 3,
-    fontSize: 10.5,
+    fontSize: 12,
   },
 });
