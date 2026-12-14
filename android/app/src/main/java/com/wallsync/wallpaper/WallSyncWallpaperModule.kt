@@ -154,12 +154,14 @@ class WallSyncWallpaperModule(
 
   // -------------------------------------------------------------------------
   // Phase C: share-out (image + attribution text via FileProvider)
+  // RN 0.80+: ReactContextBaseJavaModule is Kotlin, so the bare
+  // `currentActivity` synthetic no longer resolves — go via the context.
   // -------------------------------------------------------------------------
 
   @ReactMethod
   fun shareWallpaper(sourceUri: String, text: String, title: String, promise: Promise) {
     runLocked(promise, "SHARE_FAILED") {
-      val activity = currentActivity
+      val activity = reactApplicationContext.currentActivity
         ?: throw WallpaperException("SHARE_FAILED", "No active screen to share from.")
       val (file, mimeType) =
         WallpaperEngine.prepareShareFile(reactApplicationContext, sourceUri)
@@ -192,7 +194,7 @@ class WallSyncWallpaperModule(
 
   @ReactMethod
   fun getPendingImport(promise: Promise) {
-    val activity = currentActivity
+    val activity = reactApplicationContext.currentActivity
     val intent = activity?.intent
     if (activity == null || intent == null ||
       intent.action != Intent.ACTION_SEND ||
@@ -243,7 +245,7 @@ class WallSyncWallpaperModule(
   /** Quick Settings tile asks JS to open Settings when unconfigured. */
   @ReactMethod
   fun getPendingOpenTarget(promise: Promise) {
-    val activity = currentActivity
+    val activity = reactApplicationContext.currentActivity
     val target = activity?.intent?.getStringExtra(RotationRequests.EXTRA_OPEN_TARGET)
     if (target != null) {
       activity.intent.removeExtra(RotationRequests.EXTRA_OPEN_TARGET)
