@@ -38,6 +38,13 @@ import {
 const SCROLL_TOP_THRESHOLD = 450;
 const PAGE_SIZE = 20;
 
+// Fresh opaque seed per pull-to-refresh; must match the backend seed
+// contract (<=32 chars, [A-Za-z0-9_-]).
+function generateFeedSeed() {
+  const random = Math.random().toString(36).slice(2, 8);
+  return `${Date.now().toString(36)}-${random}`;
+}
+
 export function DiscoverScreen({ navigation }) {
   const { theme, isDark } = useTheme();
   const { isFavorite, toggleFavorite, isReady } = useFavorites();
@@ -76,6 +83,10 @@ export function DiscoverScreen({ navigation }) {
   const listRef = useRef(null);
   const fabAnim = useRef(new Animated.Value(0)).current;
   const activeCategoryRef = useRef(selectedCategory);
+  // Current refresh seed: null = unseeded (cached) feed. Pagination
+  // reuses it so pages don't reshuffle mid-scroll; category switch
+  // clears it so a fresh category starts on the fast cached feed.
+  const feedSeedRef = useRef(null);
 
   const loadFeed = useCallback(
     async ({ targetCategory, targetPage, replace = false }) => {
@@ -83,6 +94,7 @@ export function DiscoverScreen({ navigation }) {
         category: targetCategory,
         page: targetPage,
         pageSize: PAGE_SIZE,
+        seed: feedSeedRef.current,
       });
 
       if (activeCategoryRef.current !== targetCategory) {
@@ -111,6 +123,7 @@ export function DiscoverScreen({ navigation }) {
 
   useEffect(() => {
     activeCategoryRef.current = selectedCategory;
+    feedSeedRef.current = null;
     let isCancelled = false;
 
     const bootstrap = async () => {
@@ -140,6 +153,7 @@ export function DiscoverScreen({ navigation }) {
   }, [selectedCategory, loadFeed]);
 
   const handleRefresh = useCallback(async () => {
+    feedSeedRef.current = generateFeedSeed();
     setRefreshing(true);
     await loadFeed({
       targetCategory: selectedCategory,
