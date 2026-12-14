@@ -22,6 +22,7 @@ export function CategoryPillList({ categories, selectedId, onSelect, style }) {
             key={item.id}
             onPress={() => onSelect(item.id)}
             accessibilityRole="button"
+            accessibilityLabel={`Category ${item.label}`}
             accessibilityState={{ selected: isSelected }}
             style={[
               styles.pill,
@@ -57,7 +58,9 @@ const styles = StyleSheet.create({
   },
   pill: {
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 10,
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: 1,
   },
 });

@@ -17,6 +17,7 @@ import {
   
 } from '../../../utils/constants';
 import { searchRemoteWallpapers } from '../../../services/wallpaperApi';
+import { resolveHasMore } from '../../../utils/pagination';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -33,7 +34,7 @@ const PAGE_SIZE = 20;
 
 export function SearchScreen({ navigation }) {
   const { theme } = useTheme();
-  const { isFavorite, toggleFavorite } = useFavorites();
+  const { isFavorite, toggleFavorite, isReady } = useFavorites();
   const insets = useSafeAreaInsets();
 
   const [query, setQuery] = useState('');
@@ -80,7 +81,7 @@ export function SearchScreen({ navigation }) {
       }
 
       const response = await searchRemoteWallpapers({
-        query: debouncedQuery || selectedCategory,
+        query: debouncedQuery,
         category: selectedCategory,
         provider: selectedProvider,
         page: targetPage,
@@ -105,7 +106,7 @@ export function SearchScreen({ navigation }) {
       setIsOfflineFallback(Boolean(response.isOfflineFallback));
       setWarning(response.warning || null);
       setPage(targetPage);
-      setHasMore(!response.isOfflineFallback && response.items.length >= 6);
+      setHasMore(resolveHasMore({ meta: response.meta, items: response.items, pageSize: PAGE_SIZE, isOfflineFallback: response.isOfflineFallback }));
       setLoading(false);
       setLoadingMore(false);
     },
@@ -157,6 +158,9 @@ export function SearchScreen({ navigation }) {
             <Pressable
               key={provider.id}
               onPress={() => setSelectedProvider(provider.id)}
+              accessibilityRole="button"
+              accessibilityLabel={`Provider ${provider.label}`}
+              accessibilityState={{ selected: isSelected }}
               style={[
                 styles.providerChip,
                 {
@@ -282,9 +286,9 @@ export function SearchScreen({ navigation }) {
         showsVerticalScrollIndicator={false}
         onEndReached={handleEndReached}
         onEndReachedThreshold={0.45}
-        ListHeaderComponent={renderHeader}
-        ListEmptyComponent={renderEmpty}
-        ListFooterComponent={renderFooter}
+        ListHeaderComponent={renderHeader()}
+        ListEmptyComponent={renderEmpty()}
+        ListFooterComponent={renderFooter()}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
@@ -293,7 +297,7 @@ export function SearchScreen({ navigation }) {
           <WallpaperCard
             wallpaper={item}
             isFavorite={isFavorite(item.id)}
-            onToggleFavorite={() => toggleFavorite(item)}
+            onToggleFavorite={() => isReady && toggleFavorite(item)}
             onPress={openDetails}
             style={styles.gridItem}
           />
@@ -314,7 +318,9 @@ const styles = StyleSheet.create({
   },
   providerChip: {
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 10,
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: 1,
   },
   columnWrapper: {

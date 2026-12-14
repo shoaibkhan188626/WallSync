@@ -1,104 +1,47 @@
 # WallSync
 
-> **Release TODO:** set `PRODUCTION_API_BASE_URL` in `src/config/api.js`
-> to the deployed backend URL before shipping. The committed value is a
-> placeholder (`https://YOUR-WALLSYNC-API.example.com`), not a live
-> service. Development builds use the local backend on port 8787.
+Android wallpaper app (React Native + native Kotlin `WallpaperManager` bridge).
+Discover/search wallpapers from the WallSync backend, preview with pinch-zoom
+and pan, apply the framed crop to home/lock/both screens, and save favourites
+and collections on-device.
 
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+> **Release TODO:** set `PRODUCTION_API_BASE_URL` in `src/config/api.js` to the
+> deployed backend URL before shipping. The committed value is a placeholder
+> (`https://YOUR-WALLSYNC-API.example.com`), not a live service. Development
+> builds use the local backend on port 8787 (`adb reverse tcp:8787 tcp:8787`
+> for a physical device).
 
-# Getting Started
-
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
-
-## Step 1: Start Metro
-
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
-
-To start the Metro dev server, run the following command from the root of your React Native project:
+## Develop
 
 ```sh
-# Using npm
-npm start
-
-# OR using Yarn
-yarn start
+npm install
+npm start          # Metro
+npm run android    # build + run on device/emulator
+npm test           # Jest
+npm run lint
 ```
 
-## Step 2: Build and run your app
+Backend: https://github.com/shoaibkhan188626/wallsync_backend — run it locally
+on port 8787 for development builds.
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
+## Release signing
 
-### Android
+Release builds minify/shrink. Signing uses gradle properties (put them in
+`~/.gradle/gradle.properties`, never commit a keystore or passwords):
 
-```sh
-# Using npm
-npm run android
-
-# OR using Yarn
-yarn android
+```properties
+WALLSYNC_UPLOAD_STORE_FILE=/path/to/upload.keystore
+WALLSYNC_UPLOAD_STORE_PASSWORD=...
+WALLSYNC_UPLOAD_KEY_ALIAS=...
+WALLSYNC_UPLOAD_KEY_PASSWORD=...
 ```
 
-### iOS
+Without those properties the release build falls back to debug signing for
+local testing only — do not upload a debug-signed build to a store.
 
-For iOS, remember to install CocoaPods dependencies (this only needs to be run on first clone or after updating native deps).
+## Notes
 
-The first time you create a new project, run the Ruby bundler to install CocoaPods itself:
-
-```sh
-bundle install
-```
-
-Then, and every time you update your native dependencies, run:
-
-```sh
-bundle exec pod install
-```
-
-For more information, please visit [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-```sh
-# Using npm
-npm run ios
-
-# OR using Yarn
-yarn ios
-```
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+- Favourites/collections/snapshots persist in AsyncStorage on-device.
+- Offline sample catalog is shown only when the live API is unreachable and is
+  labelled as mock/unverified.
+- Download tracking is not wired yet (pending backend work).

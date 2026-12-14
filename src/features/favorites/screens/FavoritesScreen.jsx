@@ -41,6 +41,7 @@ export function FavoritesScreen({ navigation }) {
     createCollection,
     renameCollection,
     deleteCollection,
+    isReady,
   } = useFavorites() || {};
   const insets = useSafeAreaInsets();
 
@@ -102,7 +103,7 @@ export function FavoritesScreen({ navigation }) {
   const renderHeader = () => (
     <View>
       <ScreenHeader
-        subtitle="Offline Vault"
+        subtitle="Saved on this device"
         title="Favorites"
         rightAction={
           <IconButton
@@ -165,6 +166,9 @@ export function FavoritesScreen({ navigation }) {
       >
         <Pressable
           onPress={() => setSelectedCollectionId('favorites')}
+          accessibilityRole="button"
+          accessibilityLabel="All favorites"
+          accessibilityState={{ selected: selectedCollectionId === 'favorites' }}
           style={[
             styles.collectionChip,
             {
@@ -206,6 +210,9 @@ export function FavoritesScreen({ navigation }) {
             <Pressable
               key={col.id}
               onPress={() => setSelectedCollectionId(col.id)}
+              accessibilityRole="button"
+              accessibilityLabel={`Collection ${col.name}`}
+              accessibilityState={{ selected: active }}
               style={[
                 styles.collectionChip,
                 {
@@ -366,12 +373,12 @@ export function FavoritesScreen({ navigation }) {
   return (
     <ScreenContainer>
       <FlatList
-        data={displayedWallpapers}
+        data={isReady ? displayedWallpapers : []}
         keyExtractor={item => item.id}
         numColumns={2}
         showsVerticalScrollIndicator={false}
-        ListHeaderComponent={renderHeader}
-        ListEmptyComponent={renderEmpty}
+        ListHeaderComponent={renderHeader()}
+        ListEmptyComponent={isReady ? renderEmpty() : (<GlassCard variant="glass" padding="xl"><AppText variant="caption" align="center">Loading saved wallpapers...</AppText></GlassCard>)}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
@@ -380,7 +387,7 @@ export function FavoritesScreen({ navigation }) {
           <WallpaperCard
             wallpaper={item}
             isFavorite={isFavorite(item.id)}
-            onToggleFavorite={() => toggleFavorite(item)}
+            onToggleFavorite={() => isReady && toggleFavorite(item)}
             onPress={openDetails}
             style={styles.gridItem}
           />
@@ -400,6 +407,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 14,
     paddingVertical: 10,
+    minHeight: 44,
     borderWidth: 1,
   },
   inlineRow: {

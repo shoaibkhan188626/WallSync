@@ -68,7 +68,7 @@ class WallSyncWallpaperModule(
    * @param target "home" | "lock" | "both"
    */
   @ReactMethod
-  fun applyWallpaper(sourceUri: String, target: String, promise: Promise) {
+  fun applyWallpaper(sourceUri: String, target: String, cropScale: Double, cropOffsetX: Double, cropOffsetY: Double, promise: Promise) {
     if (sourceUri.isBlank()) {
       promise.reject("INVALID_URI", "Wallpaper URI cannot be empty.")
       return
@@ -84,7 +84,7 @@ class WallSyncWallpaperModule(
     scope.launch {
       try {
         applyMutex.withLock {
-          performApply(sourceUri.trim(), flags)
+          performApply(sourceUri.trim(), flags, cropScale.coerceIn(1.0,4.0).toFloat(), cropOffsetX.coerceIn(-0.5,0.5).toFloat(), cropOffsetY.coerceIn(-0.5,0.5).toFloat())
         }
         promise.resolve(true)
       } catch (e: CancellationException) {
@@ -107,7 +107,7 @@ class WallSyncWallpaperModule(
   // Core flow
   // ---------------------------------------------------------------------------
 
-  private suspend fun performApply(sourceUri: String, flags: Int) {
+  private suspend fun performApply(sourceUri: String, flags: Int, cropScale: Float, cropOffsetX: Float, cropOffsetY: Float) {
     val wallpaperManager = WallpaperManager.getInstance(reactApplicationContext)
     checkWallpaperAllowed(wallpaperManager)
 
@@ -154,18 +154,17 @@ class WallSyncWallpaperModule(
 
       decoded = decodeSampledBitmap(
         file = imageFile,
-        reqWidth = screenWidth,
-        reqHeight = screenHeight,
+        reqWidth = (screenWidth * cropScale).toInt(),
+        reqHeight = (screenHeight * cropScale).toInt(),
         swapAxes = orientation.swapsAxes
       ) ?: throw WallpaperException("DECODE_FAILED", "Failed to decode wallpaper image.")
 
       currentCoroutineContext().ensureActive()
 
       finalBitmap = createCenterCroppedBitmap(
-        source = decoded,
-        targetWidth = screenWidth,
-        targetHeight = screenHeight,
-        orientation = orientation
+        source = decoded, targetWidth = screenWidth, targetHeight = screenHeight,
+        orientation = orientation, cropScale = cropScale,
+        cropOffsetX = cropOffsetX, cropOffsetY = cropOffsetY
       )
 
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -318,10 +317,11 @@ class WallSyncWallpaperModule(
     source: Bitmap,
     targetWidth: Int,
     targetHeight: Int,
-    orientation: ExifTransform
+    orientation: ExifTransform,
+    cropScale: Float = 1f, cropOffsetX: Float = 0f, cropOffsetY: Float = 0f
   ): Bitmap {
     val needsTransform = orientation.rotationDegrees != 0f || orientation.flipHorizontal
-    if (!needsTransform && source.width == targetWidth && source.height == targetHeight) {
+    if (!needsTransform && cropScale == 1f && cropOffsetX == 0f && cropOffsetY == 0f && source.width == targetWidth && source.height == targetHeight) {
       return source
     }
 
@@ -331,7 +331,7 @@ class WallSyncWallpaperModule(
     val scale = max(
       targetWidth.toFloat() / effWidth.toFloat(),
       targetHeight.toFloat() / effHeight.toFloat()
-    )
+    ) * cropScale
 
     val output = Bitmap.createBitmap(
       targetWidth.coerceAtLeast(1),
@@ -346,7 +346,7 @@ class WallSyncWallpaperModule(
       if (orientation.rotationDegrees != 0f) postRotate(orientation.rotationDegrees)
       if (orientation.flipHorizontal) postScale(-1f, 1f)
       postScale(scale, scale)
-      postTranslate(targetWidth / 2f, targetHeight / 2f)
+      postTranslate(targetWidth / 2f + cropOffsetX * targetWidth, targetHeight / 2f + cropOffsetY * targetHeight)
     }
 
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)

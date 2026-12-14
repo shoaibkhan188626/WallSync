@@ -10,8 +10,6 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  Sparkles,
-  RefreshCw,
   SlidersHorizontal,
   ArrowUp,
   WifiOff,
@@ -20,13 +18,13 @@ import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
 import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
+import { resolveHasMore } from '../../../utils/pagination';
 import {
   ScreenContainer,
   ScreenHeader,
   SectionHeader,
   GlassCard,
   AppText,
-  AppButton,
   IconButton,
   SearchInput,
   CategoryPillList,
@@ -39,7 +37,7 @@ const PAGE_SIZE = 20;
 
 export function DiscoverScreen({ navigation }) {
   const { theme, isDark } = useTheme();
-  const { isFavorite, toggleFavorite } = useFavorites();
+  const { isFavorite, toggleFavorite, isReady } = useFavorites();
   const insets = useSafeAreaInsets();
 
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -83,7 +81,7 @@ export function DiscoverScreen({ navigation }) {
         return [...prev, ...uniqueNext];
       });
 
-      setHasMore(!result.isOfflineFallback && result.items.length >= 6);
+      setHasMore(resolveHasMore({ meta: result.meta, items: result.items, pageSize: PAGE_SIZE, isOfflineFallback: result.isOfflineFallback }));
       setPage(targetPage);
     },
     [],
@@ -229,46 +227,6 @@ export function DiscoverScreen({ navigation }) {
         </GlassCard>
       )}
 
-      <GlassCard
-        variant="glass"
-        elevated
-        style={{ marginBottom: theme.spacing.lg }}
-      >
-        <View style={styles.badgeRow}>
-          <Sparkles size={15} color={theme.colors.primary} />
-          <AppText
-            variant="label"
-            color="primary"
-            style={{ marginLeft: theme.spacing.xxs, letterSpacing: 1 }}
-          >
-            AUTO WALLPAPER ENGINE
-          </AppText>
-        </View>
-
-        <AppText
-          variant="heading"
-          style={{
-            marginTop: theme.spacing.xs,
-            marginBottom: theme.spacing.xxs,
-          }}
-        >
-          Independent Home & Lock Automation
-        </AppText>
-
-        <AppText variant="caption" style={{ marginBottom: theme.spacing.md }}>
-          Schedule time-based, collection-driven, and offline-ready rotations
-          across both screens.
-        </AppText>
-
-        <AppButton
-          title="Configure Automation"
-          variant="glass"
-          size="sm"
-          leftIcon={<RefreshCw size={15} color={theme.colors.primary} />}
-          onPress={() => navigation.navigate('Settings')}
-        />
-      </GlassCard>
-
       <SectionHeader
         title={isOfflineFallback ? 'Curated Offline Feed' : 'Live Curated Feed'}
         subtitle={`${wallpapers.length} high-resolution photographs`}
@@ -309,8 +267,9 @@ export function DiscoverScreen({ navigation }) {
             colors={[theme.colors.primary]}
           />
         }
-        ListHeaderComponent={renderHeader}
-        ListFooterComponent={renderFooter}
+        ListHeaderComponent={renderHeader()}
+        ListFooterComponent={renderFooter()}
+        ListEmptyComponent={!loadingInitial ? (<GlassCard variant="glass" padding="xl"><AppText variant="subheading" align="center">No wallpapers found</AppText><AppText variant="caption" align="center" style={{marginTop: theme.spacing.xs}}>Try another category or pull to refresh.</AppText></GlassCard>) : null}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
@@ -319,7 +278,7 @@ export function DiscoverScreen({ navigation }) {
           <WallpaperCard
             wallpaper={item}
             isFavorite={isFavorite(item.id)}
-            onToggleFavorite={() => toggleFavorite(item)}
+            onToggleFavorite={() => isReady && toggleFavorite(item)}
             onPress={openDetails}
             style={styles.gridItem}
           />

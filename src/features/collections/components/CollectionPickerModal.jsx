@@ -107,8 +107,7 @@ export function CollectionPickerModal({ visible, onClose, wallpaper, wallpaperId
                 align="center"
                 style={{ paddingVertical: theme.spacing.lg }}
               >
-                Create your first collection above to group wallpapers for
-                automated rotation.
+                Create your first collection above to group saved wallpapers.
               </AppText>
             ) : (
               collections.map(col => {
@@ -119,6 +118,9 @@ export function CollectionPickerModal({ visible, onClose, wallpaper, wallpaperId
                 return (
                   <Pressable
                     key={col.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${isMember?'Remove from':'Add to'} collection ${col.name}`}
+                    accessibilityState={{ selected: Boolean(isMember) }}
                     onPress={() =>
                       wallpaperIdResolved &&
                       toggleWallpaperInCollection(col.id, wallpaperArg)
