@@ -1,19 +1,25 @@
 import { API_BASE_URL } from '../config/api';
-import { friendlyApiMessage } from '../utils/apiContract';
-const REQUEST_TIMEOUT_MS = 12000;
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  friendlyApiMessage,
+} from '../utils/apiContract';
 
 export async function apiRequest(path, options = {}) {
+  // Callers with a heavier server budget (filtered discover/search)
+  // pass timeoutMs; see resolveRequestTimeoutMs in apiContract for
+  // how the numbers relate to the backend aggregation cap.
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...fetchOptions } = options;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
+      ...fetchOptions,
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
-        ...(options.headers || {}),
+        ...(fetchOptions.headers || {}),
       },
     });
 

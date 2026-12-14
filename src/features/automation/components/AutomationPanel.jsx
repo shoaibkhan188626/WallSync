@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Pressable, Switch, StyleSheet } from 'react-native';
+import {
+  View,
+  Pressable,
+  Switch,
+  StyleSheet,
+  ToastAndroid,
+  Platform,
+} from 'react-native';
 import {
   RefreshCw,
   Wifi,
@@ -226,7 +233,15 @@ export function AutomationPanel() {
         getAutomationStatus().then(setStatus).catch(() => {});
       }, 2500);
     } catch (error) {
+      // Enqueue itself failed, so the worker will never run and its
+      // outcome toast will never fire — toast here instead. On
+      // success the worker toasts "Wallpaper rotated" (or the
+      // failure) once the apply actually finishes, same as the
+      // widget/tile path, so no success toast here to avoid doubles.
       setMessage(error?.message || 'Unable to rotate now.');
+      if (Platform.OS === 'android') {
+        ToastAndroid.show('Wallpaper rotation failed', ToastAndroid.SHORT);
+      }
     } finally {
       setRotating(false);
     }

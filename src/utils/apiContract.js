@@ -13,6 +13,36 @@ export const MAX_PAGE_SIZE = 40;
 export const MAX_SEED_LENGTH = 32;
 const SEED_PATTERN = /^[A-Za-z0-9_-]+$/;
 
+// Request timeouts, aligned with the backend budget: provider
+// aggregation is capped at ~6s server-side (no retry-on-timeout),
+// plus a bounded dominant-colour extraction pass and serialization.
+// The old flat 12s client timeout fired while slow-but-healthy
+// backend responses were still in flight (observed 16.5s/29s local
+// responses before the backend cap), so the client budget must sit
+// comfortably above the server cap plus mobile network/TLS overhead
+// rather than racing it. Filtered requests (tone/colour/provider)
+// do extra server work — extraction over more candidates, deeper
+// single-provider pages — so they get a longer budget; the loading
+// skeleton covers the wait either way.
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
+export const FILTERED_REQUEST_TIMEOUT_MS = 20000;
+
+/**
+ * Timeout for a discover/search request given its (already
+ * normalized) filters. Any active tone, colour or provider filter
+ * selects the longer budget.
+ */
+export function resolveRequestTimeoutMs({
+  tone = 'all',
+  color = null,
+  provider = 'all',
+} = {}) {
+  const filtered = tone !== 'all' || Boolean(color) || provider !== 'all';
+  return filtered
+    ? FILTERED_REQUEST_TIMEOUT_MS
+    : DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
 const CATEGORY_IDS = new Set(WALLPAPER_CATEGORIES.map(c => c.id));
 const PROVIDER_IDS = new Set(WALLPAPER_PROVIDERS.map(p => p.id));
 const TONE_IDS = new Set(WALLPAPER_TONES.map(t => t.id));

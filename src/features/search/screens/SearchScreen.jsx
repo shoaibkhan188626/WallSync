@@ -16,6 +16,7 @@ import {
   WALLPAPER_PROVIDERS,
   
 } from '../../../utils/constants';
+import { resolveEmptyFeedState } from '../../../utils/feedState';
 import { searchRemoteWallpapers } from '../../../services/wallpaperApi';
 import { resolveHasMore } from '../../../utils/pagination';
 import {
@@ -51,6 +52,7 @@ export function SearchScreen({ navigation }) {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [isOfflineFallback, setIsOfflineFallback] = useState(false);
+  const [fetchFailed, setFetchFailed] = useState(false);
   const [warning, setWarning] = useState(null);
 
   const requestSeqRef = useRef(0);
@@ -111,6 +113,7 @@ export function SearchScreen({ navigation }) {
       });
 
       setIsOfflineFallback(Boolean(response.isOfflineFallback));
+      setFetchFailed(Boolean(response.fetchFailed));
       setWarning(response.warning || null);
       setPage(targetPage);
       setHasMore(resolveHasMore({ meta: response.meta, items: response.items, pageSize: PAGE_SIZE, isOfflineFallback: response.isOfflineFallback , page: targetPage }));
@@ -268,9 +271,11 @@ export function SearchScreen({ navigation }) {
           </View>
 
           <AppText variant="subheading" align="center">
-            {hasActiveFilter
-              ? 'No matching wallpapers found'
-              : 'Search across verified photography APIs'}
+            {!hasActiveFilter
+              ? 'Search across verified photography APIs'
+              : fetchFailed
+                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true }).title
+                : 'No matching wallpapers found'}
           </AppText>
 
           <AppText
@@ -278,9 +283,11 @@ export function SearchScreen({ navigation }) {
             align="center"
             style={{ marginTop: theme.spacing.xs }}
           >
-            {hasActiveFilter
-              ? 'Try clearing filters or broadening your search term.'
-              : 'Filter by category, source, tone or colour, or enter a subject above.'}
+            {!hasActiveFilter
+              ? 'Filter by category, source, tone or colour, or enter a subject above.'
+              : fetchFailed
+                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true }).body
+                : 'Try clearing filters or broadening your search term.'}
           </AppText>
         </View>
       </GlassCard>

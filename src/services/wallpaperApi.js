@@ -9,6 +9,7 @@ import {
   normalizeProvider,
   normalizeTone,
   normalizeSeed,
+  resolveRequestTimeoutMs,
   sanitizeQuery,
   seededShuffle,
 } from '../utils/apiContract';
@@ -37,6 +38,9 @@ function errorResult({ error, page, fallbackItems }) {
   return {
     items,
     meta: { count: items.length, page, hasMore: false },
+    // Explicit so empty-state copy can tell "fetch failed" apart
+    // from a genuinely empty filtered result (see feedState.js).
+    fetchFailed: true,
     isOfflineFallback: !isValidation,
     warning: friendlyApiMessage(error),
     retryAfterSeconds: error?.retryAfterSeconds || null,
@@ -91,10 +95,14 @@ export async function fetchDiscoverWallpapers({
     if (blocked) throw blocked;
     const params = new URLSearchParams({
       category,
-      provider,
       page: String(page),
       pageSize: String(pageSize),
     });
+    // Provider omitted for All Sources (absent = every provider in
+    // the backend contract), same pattern as tone/colour below.
+    if (provider !== 'all') {
+      params.set('provider', provider);
+    }
     // Seeded only on pull-to-refresh (and its pagination): the backend
     // offsets provider pages + shuffles deterministically per seed.
     if (seed) {
@@ -109,7 +117,9 @@ export async function fetchDiscoverWallpapers({
       params.set('color', color);
     }
 
-    const response = await apiRequest(`/v1/discover?${params.toString()}`);
+    const response = await apiRequest(`/v1/discover?${params.toString()}`, {
+      timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
+    });
     const liveItems = response.data || [];
 
     // Legitimate empty results stay empty; fallback is error-only.
@@ -117,6 +127,7 @@ export async function fetchDiscoverWallpapers({
     return {
       items: liveItems,
       meta: response.meta || {},
+      fetchFailed: false,
       isOfflineFallback: false,
     };
   } catch (error) {
@@ -127,9 +138,14 @@ export async function fetchDiscoverWallpapers({
       // tone/colour filter active there is no honest mock fallback
       // (samples are not tone/colour classified), so stay empty and
       // let the warning banner explain instead of showing unfiltered
-      // samples as if they matched.
+      // samples as if they matched. Same for a provider filter:
+      // offline samples are relabelled source.provider='mock'
+      // (mockWallpapers asOfflineSample) precisely because their
+      // origin is unverified, so none of them can honestly be
+      // shown as a selected provider's results. Stay empty; the
+      // fetch-failed empty state explains and offers retry.
       fallbackItems:
-        page === 1 && tone === 'all' && !color
+        page === 1 && tone === 'all' && !color && provider === 'all'
           ? seededShuffle(filterMockCatalog({ category, provider }), seed)
           : [],
     });
@@ -158,10 +174,12 @@ export async function searchRemoteWallpapers({
     const params = new URLSearchParams({
       q: query,
       category,
-      provider,
       page: String(page),
       pageSize: String(pageSize),
     });
+    if (provider !== 'all') {
+      params.set('provider', provider);
+    }
     if (tone !== 'all') {
       params.set('tone', tone);
     }
@@ -169,7 +187,9 @@ export async function searchRemoteWallpapers({
       params.set('color', color);
     }
 
-    const response = await apiRequest(`/v1/search?${params.toString()}`);
+    const response = await apiRequest(`/v1/search?${params.toString()}`, {
+      timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
+    });
     const liveItems = response.data || [];
 
     // Legitimate empty results stay empty; fallback is error-only.
@@ -177,6 +197,7 @@ export async function searchRemoteWallpapers({
     return {
       items: liveItems,
       meta: response.meta || {},
+      fetchFailed: false,
       isOfflineFallback: false,
     };
   } catch (error) {
@@ -184,9 +205,10 @@ export async function searchRemoteWallpapers({
       error,
       page,
       // Same honesty rule as discover: no unfiltered mock samples
-      // presented as tone/colour matches.
+      // presented as tone/colour matches, and samples relabelled
+      // provider='mock' are never shown as a provider's results.
       fallbackItems:
-        page === 1 && tone === 'all' && !color
+        page === 1 && tone === 'all' && !color && provider === 'all'
           ? filterMockCatalog({ category, provider, query })
           : [],
     });
