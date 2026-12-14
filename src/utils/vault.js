@@ -1,0 +1,100 @@
+// Offline favourites vault (Phase C). Pure manifest logic — native file
+// work lives in WallSyncWallpaperModule, persistence in vaultService.
+//
+// Manifest shape: { [wallpaperId]: { id, path, fileUri, bytes,
+// downloadedAt, sourceUrl } }. `path` is the app-private absolute path,
+// `fileUri` its file:// form used in automation snapshot URLs.
+
+export function normalizeVaultManifest(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, entry] of Object.entries(raw)) {
+    if (!id || !entry || typeof entry !== 'object') continue;
+    if (typeof entry.path !== 'string' || !entry.path) continue;
+    if (typeof entry.fileUri !== 'string' || !entry.fileUri.startsWith('file://')) continue;
+    out[id] = {
+      id,
+      path: entry.path,
+      fileUri: entry.fileUri,
+      bytes: Number(entry.bytes) > 0 ? Number(entry.bytes) : 0,
+      downloadedAt:
+        typeof entry.downloadedAt === 'string' ? entry.downloadedAt : null,
+      sourceUrl: typeof entry.sourceUrl === 'string' ? entry.sourceUrl : null,
+    };
+  }
+  return out;
+}
+
+export function vaultStats(manifest, favoriteIds = []) {
+  const entries = Object.values(normalizeVaultManifest(manifest));
+  const favSet = new Set(favoriteIds || []);
+  const offlineFavorites = entries.filter(e => favSet.has(e.id)).length;
+  return {
+    count: entries.length,
+    totalBytes: entries.reduce((sum, e) => sum + e.bytes, 0),
+    offlineFavorites,
+    totalFavorites: favSet.size,
+  };
+}
+
+export function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+// Plan a vault sync against the current favourites.
+// favoriteWallpapers: saved snapshots (objects with id + source URLs).
+// nativeFiles: optional [{path, bytes}] listing from native; when given,
+// manifest entries whose file vanished are treated as missing and
+// re-downloaded instead of trusted.
+export function planVaultSync({
+  favoriteWallpapers = [],
+  manifest = {},
+  nativeFiles = null,
+  sourceUrlFor,
+} = {}) {
+  const current = normalizeVaultManifest(manifest);
+  const presentPaths =
+    nativeFiles == null
+      ? null
+      : new Set(
+          (Array.isArray(nativeFiles) ? nativeFiles : [])
+            .map(f => f?.path)
+            .filter(Boolean),
+        );
+
+  const favorites = [];
+  const seen = new Set();
+  for (const item of favoriteWallpapers || []) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    favorites.push(item);
+  }
+
+  const toDownload = [];
+  const alreadyOffline = [];
+  for (const item of favorites) {
+    const entry = current[item.id];
+    const sourceUrl = sourceUrlFor ? sourceUrlFor(item) : null;
+    const filePresent = entry && (presentPaths == null || presentPaths.has(entry.path));
+    const sourceChanged =
+      entry && sourceUrl && entry.sourceUrl && entry.sourceUrl !== sourceUrl;
+    if (entry && filePresent && !sourceChanged) {
+      alreadyOffline.push(item.id);
+    } else if (sourceUrl) {
+      toDownload.push(item);
+    }
+  }
+
+  const toPrune = Object.values(current).filter(entry => !seen.has(entry.id));
+  return { toDownload, alreadyOffline, toPrune };
+}
+
+// Local file URI for a wallpaper when the vault has it, else null.
+export function vaultFileUriFor(manifest, wallpaperId) {
+  const entry = normalizeVaultManifest(manifest)[wallpaperId];
+  return entry ? entry.fileUri : null;
+}

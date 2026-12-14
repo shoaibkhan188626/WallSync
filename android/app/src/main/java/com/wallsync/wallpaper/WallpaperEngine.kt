@@ -21,6 +21,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import java.io.File
@@ -362,6 +363,165 @@ internal object WallpaperEngine {
       current = upscaled
     }
     return current
+  }
+
+
+  // -------------------------------------------------------------------------
+  // Phase C: offline vault / share / import file handling
+  // -------------------------------------------------------------------------
+
+  data class ManagedFile(val path: String, val fileUri: String, val bytes: Long)
+  data class ImportedImage(
+    val path: String, val fileUri: String, val bytes: Long,
+    val mimeType: String, val width: Int, val height: Int
+  )
+
+  private fun vaultDir(context: Context): File =
+    File(context.filesDir, "vault").apply { mkdirs() }
+
+  private fun importsDir(context: Context): File =
+    File(context.filesDir, "imports").apply { mkdirs() }
+
+  private fun sharedDir(context: Context): File =
+    File(context.cacheDir, "shared").apply { mkdirs() }
+
+  private fun sanitizeVaultId(id: String): String {
+    val cleaned = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80).trim('_')
+    return cleaned.ifEmpty { "wallpaper-" + id.hashCode().toString() }
+  }
+
+  /**
+   * Downloads (or copies, for file:// sources such as imported
+   * favourites) a wallpaper original into app-private vault storage.
+   * Replaces any previous vault copy for the same id.
+   */
+  fun downloadToVault(context: Context, id: String, sourceUri: String): ManagedFile {
+    return withResolvedImageFile(context, sourceUri) { imageFile ->
+      val mimeType = detectMimeType(imageFile)
+        ?: throw WallpaperException("DECODE_FAILED", "File is not a supported image.")
+      val dir = vaultDir(context)
+      val base = sanitizeVaultId(id)
+      dir.listFiles { f -> f.isFile && f.name.substringBeforeLast('.') == base }
+        ?.forEach { it.delete() }
+      val target = File(dir, "$base.${extensionForMime(mimeType)}")
+      FileInputStream(imageFile).use { input ->
+        FileOutputStream(target).use { output -> input.copyTo(output) }
+      }
+      ManagedFile(target.absolutePath, Uri.fromFile(target).toString(), target.length())
+    }
+  }
+
+  fun listVaultFiles(context: Context): List<ManagedFile> {
+    val dir = File(context.filesDir, "vault")
+    if (!dir.isDirectory) return emptyList()
+    return dir.listFiles { f -> f.isFile }
+      ?.map { ManagedFile(it.absolutePath, Uri.fromFile(it).toString(), it.length()) }
+      ?: emptyList()
+  }
+
+  /** Deletes a file only if it lives inside the named managed directory. */
+  fun deleteManagedFile(context: Context, path: String, subdir: String): Boolean {
+    val dir = File(context.filesDir, subdir).canonicalFile
+    val target = File(path).canonicalFile
+    if (target.parentFile != dir) {
+      throw WallpaperException("INVALID_URI", "Refusing to delete a file outside $subdir.")
+    }
+    return !target.exists() || target.delete()
+  }
+
+  fun clearVault(context: Context) {
+    val dir = File(context.filesDir, "vault")
+    dir.listFiles()?.forEach { it.delete() }
+  }
+
+  /**
+   * Copies the resolved image into cache/shared for FileProvider sharing.
+   * Single well-known name, overwritten per share.
+   * @return the file and its mime type.
+   */
+  fun prepareShareFile(context: Context, sourceUri: String): Pair<File, String> {
+    return withResolvedImageFile(context, sourceUri) { imageFile ->
+      val mimeType = detectMimeType(imageFile)
+        ?: throw WallpaperException("DECODE_FAILED", "File is not a supported image.")
+      val dir = sharedDir(context)
+      dir.listFiles()?.forEach { it.delete() }
+      val target = File(dir, "wallsync-share.${extensionForMime(mimeType)}")
+      FileInputStream(imageFile).use { input ->
+        FileOutputStream(target).use { output -> input.copyTo(output) }
+      }
+      Pair(target, mimeType)
+    }
+  }
+
+  /**
+   * Copies a shared-in content:// image into app-private imports.
+   * Validates mime + size (50 MB cap, same as downloads) and that the
+   * bytes actually decode as an image before keeping the file.
+   */
+  fun importSharedImage(context: Context, uri: Uri): ImportedImage {
+    val resolver = context.contentResolver
+    val declaredMime = resolver.getType(uri)?.lowercase()
+    if (declaredMime != null && !declaredMime.startsWith("image/")) {
+      throw WallpaperException("INVALID_URI", "That file is not an image.")
+    }
+    var declaredSize = -1L
+    try {
+      resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+          if (idx >= 0 && !cursor.isNull(idx)) declaredSize = cursor.getLong(idx)
+        }
+      }
+    } catch (_: Exception) {
+    }
+    if (declaredSize > MAX_DOWNLOAD_BYTES) {
+      throw WallpaperException("FILE_TOO_LARGE", "That image is too large to import (50 MB max).")
+    }
+    val temp = File(importsDir(context), "import-${System.currentTimeMillis()}.tmp")
+    try {
+      val input = resolver.openInputStream(uri)
+        ?: throw WallpaperException("FILE_NOT_FOUND", "Unable to open the shared image.")
+      input.use { stream ->
+        FileOutputStream(temp).use { output ->
+          val buffer = ByteArray(16 * 1024)
+          var total = 0L
+          while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > MAX_DOWNLOAD_BYTES) {
+              throw WallpaperException(
+                "FILE_TOO_LARGE", "That image is too large to import (50 MB max)."
+              )
+            }
+            output.write(buffer, 0, read)
+          }
+        }
+      }
+      if (temp.length() <= 0L) {
+        throw WallpaperException("DECODE_FAILED", "That image appears to be empty.")
+      }
+      val mimeType = detectMimeType(temp)
+        ?: throw WallpaperException("DECODE_FAILED", "That file is not a supported image.")
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(temp.absolutePath, bounds)
+      val target = File(
+        importsDir(context),
+        "import-${System.currentTimeMillis()}.${extensionForMime(mimeType)}"
+      )
+      if (!temp.renameTo(target)) {
+        FileInputStream(temp).use { i -> FileOutputStream(target).use { o -> i.copyTo(o) } }
+        temp.delete()
+      }
+      return ImportedImage(
+        target.absolutePath, Uri.fromFile(target).toString(), target.length(),
+        mimeType, bounds.outWidth, bounds.outHeight
+      )
+    } catch (e: Throwable) {
+      temp.delete()
+      if (e is WallpaperException) throw e
+      throw WallpaperException("SAVE_FAILED", e.message ?: "Unable to import that image.", e)
+    }
   }
 
   // -------------------------------------------------------------------------

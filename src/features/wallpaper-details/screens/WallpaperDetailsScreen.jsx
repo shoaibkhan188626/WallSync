@@ -34,6 +34,7 @@ import {
   Download,
   SlidersHorizontal,
   ExternalLink,
+  Share2,
 } from 'lucide-react-native';
 import Svg, { Defs, RadialGradient, Stop, Rect } from 'react-native-svg';
 import { useTheme } from '../../../hooks/useTheme';
@@ -53,6 +54,7 @@ import { CollectionPickerModal } from '../../collections/components/CollectionPi
 import { SimilarWallpapersRail } from '../components/SimilarWallpapersRail';
 import { recordApply } from '../../../services/historyService';
 import { buildAttribution } from '../../../utils/attribution';
+import { shareWallpaper } from '../../../services/shareService';
 import {
   GlassCard,
   IconButton,
@@ -111,6 +113,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [applySheetVisible, setApplySheetVisible] = useState(false);
   const [applying, setApplying] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [studioVisible, setStudioVisible] = useState(false);
   const [attributionVisible, setAttributionVisible] = useState(false);
   const [edits, setEdits] = useState(DEFAULT_EDITS);
@@ -420,6 +423,20 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     }
   };
 
+  // Phase C share-out: image + attribution text (native FileProvider
+  // share, text+link fallback inside the service). Attribution is
+  // always attached — a licence condition for CC BY items.
+  const handleShare = async () => {
+    setSharing(true);
+    try {
+      await shareWallpaper(wallpaper);
+    } catch (error) {
+      showStatus(error?.message || 'Could not share this wallpaper.', 'danger');
+    } finally {
+      setSharing(false);
+    }
+  };
+
   const updateEdit = (key, value) =>
     setEdits(prev => normalizeEdits({ ...prev, [key]: value }));
 
@@ -599,6 +616,13 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             </View>
           )}
 
+          <IconButton
+            icon={<Share2 size={19} color="#F4F5F8" />}
+            accessibilityLabel="Share wallpaper with attribution"
+            onPress={handleShare}
+            disabled={sharing}
+            style={styles.darkGlassBtn}
+          />
           <IconButton
             icon={<FolderPlus size={19} color="#F4F5F8" />}
             accessibilityLabel="Add to collection"

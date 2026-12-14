@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Share-out copies live in cache/shared (Phase C). -->
+    <cache-path name="shared" path="shared/" />
+    <files-path name="vault" path="vault/" />
+    <files-path name="imports" path="imports/" />
+</paths>

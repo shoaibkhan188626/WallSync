@@ -13,6 +13,10 @@ import {
   validateAutomation,
 } from '../../../utils/automation';
 import {
+  loadVaultManifest,
+  subscribeVaultManifest,
+} from '../../../services/vaultService';
+import {
   getAutomationStatus,
   loadAutomation,
   rotateNow,
@@ -76,14 +80,32 @@ export function AutomationPanel() {
   const [status, setStatus] = useState(null);
   const [rotating, setRotating] = useState(false);
   const lastSyncedSignatureRef = useRef('');
+  const [vaultManifest, setVaultManifest] = useState({});
+
+  // Phase C: vault manifest drives file:// preference in snapshot
+  // URLs; subscribe so vault sync/clear updates payloads live.
+  useEffect(() => {
+    let cancelled = false;
+    loadVaultManifest()
+      .then(manifest => {
+        if (!cancelled) setVaultManifest(manifest);
+      })
+      .catch(() => {});
+    const unsubscribe = subscribeVaultManifest(setVaultManifest);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   const context = useMemo(
     () => ({
       favoriteWallpapers: favoriteIds.map(id => getSavedWallpaperById(id)).filter(Boolean),
       collections,
       savedWallpapersMap,
+      vaultManifest,
     }),
-    [favoriteIds, collections, savedWallpapersMap, getSavedWallpaperById],
+    [favoriteIds, collections, savedWallpapersMap, getSavedWallpaperById, vaultManifest],
   );
 
   const validation = useMemo(

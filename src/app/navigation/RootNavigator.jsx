@@ -1,6 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import { Alert, AppState } from 'react-native';
 import {
   NavigationContainer,
+  useNavigationContainerRef,
   DarkTheme,
   DefaultTheme,
 } from '@react-navigation/native';
@@ -9,11 +11,48 @@ import { useTheme } from '../../hooks/useTheme';
 import { MainTabNavigator } from './MainTabNavigator';
 import { WallpaperDetailsScreen } from '../../features/wallpaper-details/screens/WallpaperDetailsScreen';
 import { LicencesScreen } from '../../features/settings/screens/LicencesScreen';
+import { ImportScreen } from '../../features/import/screens/ImportScreen';
+import {
+  getPendingImport,
+  getPendingOpenTarget,
+} from '../../services/shareService';
 
 const Stack = createNativeStackNavigator();
 
 export function RootNavigator() {
   const { theme, isDark } = useTheme();
+  const navigationRef = useNavigationContainerRef();
+  const lastImportPathRef = useRef(null);
+
+  // Phase C share-in + QS tile: check for a pending shared image or an
+  // "open Settings" request on cold start and every app activation
+  // (warm-start SEND intents land while the app is backgrounded).
+  const checkPendingIntents = useCallback(async () => {
+    if (!navigationRef.isReady()) return;
+    const openTarget = await getPendingOpenTarget();
+    if (openTarget === 'settings') {
+      navigationRef.navigate('MainTabs', { screen: 'Settings' });
+    }
+    const pending = await getPendingImport();
+    if (!pending) return;
+    if (pending.error) {
+      Alert.alert('Could not import image', pending.error);
+      return;
+    }
+    if (pending.path && pending.path !== lastImportPathRef.current) {
+      lastImportPathRef.current = pending.path;
+      navigationRef.navigate('ImportWallpaper', {
+        imported: { ...pending, importedAt: Date.now() },
+      });
+    }
+  }, [navigationRef]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') checkPendingIntents();
+    });
+    return () => subscription.remove();
+  }, [checkPendingIntents]);
 
   const navigationTheme = useMemo(() => {
     const baseTheme = isDark ? DarkTheme : DefaultTheme;
@@ -33,7 +72,7 @@ export function RootNavigator() {
   }, [theme, isDark]);
 
   return (
-    <NavigationContainer theme={navigationTheme}>
+    <NavigationContainer ref={navigationRef} theme={navigationTheme} onReady={checkPendingIntents}>
       <Stack.Navigator
         screenOptions={{
           headerShown: false,
@@ -46,6 +85,11 @@ export function RootNavigator() {
           name="Licences"
           component={LicencesScreen}
           options={{ animation: 'slide_from_right' }}
+        />
+        <Stack.Screen
+          name="ImportWallpaper"
+          component={ImportScreen}
+          options={{ animation: 'slide_from_bottom' }}
         />
         <Stack.Screen
           name="WallpaperDetails"

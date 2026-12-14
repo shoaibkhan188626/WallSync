@@ -1,5 +1,10 @@
 package com.wallsync.wallpaper
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.core.content.FileProvider
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -97,6 +102,153 @@ class WallSyncWallpaperModule(
         WallpaperEngine.Edits.of(dim, vignette, contrast, blur)
       )
     }
+  }
+
+
+  // -------------------------------------------------------------------------
+  // Phase C: offline vault
+  // -------------------------------------------------------------------------
+
+  @ReactMethod
+  fun downloadToVault(id: String, sourceUri: String, promise: Promise) {
+    runLocked(promise, "DOWNLOAD_FAILED") {
+      val result = WallpaperEngine.downloadToVault(reactApplicationContext, id, sourceUri)
+      Arguments.createMap().apply {
+        putString("id", id)
+        putString("path", result.path)
+        putString("fileUri", result.fileUri)
+        putDouble("bytes", result.bytes.toDouble())
+      }
+    }
+  }
+
+  @ReactMethod
+  fun listVault(promise: Promise) {
+    runLocked(promise, "VAULT_FAILED") {
+      val array = Arguments.createArray()
+      WallpaperEngine.listVaultFiles(reactApplicationContext).forEach { file ->
+        array.pushMap(Arguments.createMap().apply {
+          putString("path", file.path)
+          putString("fileUri", file.fileUri)
+          putDouble("bytes", file.bytes.toDouble())
+        })
+      }
+      array
+    }
+  }
+
+  @ReactMethod
+  fun deleteVaultEntry(path: String, promise: Promise) {
+    runLocked(promise, "VAULT_FAILED") {
+      WallpaperEngine.deleteManagedFile(reactApplicationContext, path, "vault")
+    }
+  }
+
+  @ReactMethod
+  fun clearVault(promise: Promise) {
+    runLocked(promise, "VAULT_FAILED") {
+      WallpaperEngine.clearVault(reactApplicationContext)
+      true
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase C: share-out (image + attribution text via FileProvider)
+  // -------------------------------------------------------------------------
+
+  @ReactMethod
+  fun shareWallpaper(sourceUri: String, text: String, title: String, promise: Promise) {
+    runLocked(promise, "SHARE_FAILED") {
+      val activity = currentActivity
+        ?: throw WallpaperException("SHARE_FAILED", "No active screen to share from.")
+      val (file, mimeType) =
+        WallpaperEngine.prepareShareFile(reactApplicationContext, sourceUri)
+      val uri = FileProvider.getUriForFile(
+        reactApplicationContext,
+        reactApplicationContext.packageName + ".fileprovider",
+        file
+      )
+      val send = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_TEXT, text)
+        putExtra(Intent.EXTRA_TITLE, title)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      val chooser = Intent.createChooser(send, title).apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      activity.startActivity(chooser)
+      true
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase C: share-in. MainActivity is singleTask; a SEND intent lands
+  // in onNewIntent (warm) or the launch intent (cold). JS polls this on
+  // mount and on every app activation; consuming clears the intent so
+  // the same share is never imported twice.
+  // -------------------------------------------------------------------------
+
+  @ReactMethod
+  fun getPendingImport(promise: Promise) {
+    val activity = currentActivity
+    val intent = activity?.intent
+    if (activity == null || intent == null ||
+      intent.action != Intent.ACTION_SEND ||
+      intent.type?.startsWith("image/") != true
+    ) {
+      promise.resolve(null)
+      return
+    }
+    val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+    } else {
+      @Suppress("DEPRECATION")
+      intent.getParcelableExtra(Intent.EXTRA_STREAM)
+    }
+    // Consume before copying so a failure cannot loop on every resume.
+    activity.intent = Intent(activity, activity.javaClass)
+    if (streamUri == null) {
+      promise.resolve(Arguments.createMap().apply {
+        putString("error", "That share did not include an image.")
+      })
+      return
+    }
+    runLocked(promise, "IMPORT_FAILED") {
+      try {
+        val imported =
+          WallpaperEngine.importSharedImage(reactApplicationContext, streamUri)
+        Arguments.createMap().apply {
+          putString("path", imported.path)
+          putString("fileUri", imported.fileUri)
+          putDouble("bytes", imported.bytes.toDouble())
+          putString("mimeType", imported.mimeType)
+          putInt("width", imported.width)
+          putInt("height", imported.height)
+        }
+      } catch (e: WallpaperException) {
+        Arguments.createMap().apply { putString("error", e.message) }
+      }
+    }
+  }
+
+  @ReactMethod
+  fun discardImport(path: String, promise: Promise) {
+    runLocked(promise, "IMPORT_FAILED") {
+      WallpaperEngine.deleteManagedFile(reactApplicationContext, path, "imports")
+    }
+  }
+
+  /** Quick Settings tile asks JS to open Settings when unconfigured. */
+  @ReactMethod
+  fun getPendingOpenTarget(promise: Promise) {
+    val activity = currentActivity
+    val target = activity?.intent?.getStringExtra(RotationRequests.EXTRA_OPEN_TARGET)
+    if (target != null) {
+      activity.intent.removeExtra(RotationRequests.EXTRA_OPEN_TARGET)
+    }
+    promise.resolve(target)
   }
 
   private fun runLocked(promise: Promise, fallbackCode: String, block: () -> Any) {

@@ -9,11 +9,6 @@ import android.content.Intent
 import android.os.Build
 import android.widget.RemoteViews
 import android.widget.Toast
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import com.wallsync.MainActivity
 import com.wallsync.R
 import org.json.JSONObject
@@ -42,35 +37,12 @@ class WallSyncWidgetProvider : AppWidgetProvider() {
   }
 
   private fun rotate(context: Context) {
-    val payload = AutomationStore.readPayload(context)
-    if (payload == null || !hasUsableSource(payload)) {
+    if (!RotationRequests.enqueueRotateNow(context)) {
       Toast.makeText(context, R.string.widget_setup_needed, Toast.LENGTH_LONG).show()
-      openApp(context)
+      context.startActivity(RotationRequests.openAppIntent(context))
       return
     }
-    val request = OneTimeWorkRequestBuilder<WallpaperRotationWorker>()
-      .setConstraints(
-        Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-      )
-      .addTag("wallsync_rotation")
-      .build()
-    WorkManager.getInstance(context).enqueueUniqueWork(
-      "wallsync_rotation_once", ExistingWorkPolicy.KEEP, request
-    )
     Toast.makeText(context, R.string.widget_rotating, Toast.LENGTH_SHORT).show()
-  }
-
-  private fun hasUsableSource(payload: JSONObject): Boolean {
-    if (payload.optString("sourceType", "favourites") == "category") return true
-    val urls = payload.optJSONArray("snapshotUrls") ?: return false
-    return urls.length() > 0
-  }
-
-  private fun openApp(context: Context) {
-    val intent = Intent(context, MainActivity::class.java).apply {
-      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-    }
-    context.startActivity(intent)
   }
 
   companion object {

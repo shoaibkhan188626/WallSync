@@ -2,6 +2,7 @@
 // and the native WorkManager bridge live in services/automationService.js,
 // scheduling itself is native (WallpaperRotationWorker).
 import { WALLPAPER_CATEGORIES } from './constants';
+import { vaultFileUriFor } from './vault';
 
 export const AUTOMATION_INTERVALS_HOURS = [1, 6, 12, 24];
 export const AUTOMATION_TARGETS = ['home', 'lock', 'both'];
@@ -88,7 +89,13 @@ export function wallpaperImageUrl(wallpaper) {
 // items for that category (may be empty — the worker then relies on the API).
 export function buildSnapshotUrls(
   config,
-  { favoriteWallpapers = [], collections = [], savedWallpapersMap = {}, categoryWallpapers = [] } = {},
+  {
+    favoriteWallpapers = [],
+    collections = [],
+    savedWallpapersMap = {},
+    categoryWallpapers = [],
+    vaultManifest = null,
+  } = {},
 ) {
   const cfg = normalizeAutomation(config);
   let items = [];
@@ -104,7 +111,10 @@ export function buildSnapshotUrls(
   }
   const urls = [];
   for (const item of items) {
-    const url = wallpaperImageUrl(item);
+    // Phase C: prefer the offline vault copy so rotation works with no
+    // network at all. Manifest only ever contains favourited items, so
+    // a pruned/unfavourited wallpaper cannot leave a dangling file URL.
+    const url = vaultFileUriFor(vaultManifest, item.id) || wallpaperImageUrl(item);
     if (url && !urls.includes(url)) {
       urls.push(url);
     }
