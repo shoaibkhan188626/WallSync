@@ -38,6 +38,8 @@ export function SettingsScreen() {
               variant={isSelected ? 'elevated' : 'glass'}
               padding="md"
               onPress={() => setThemeMode(key)}
+              accessibilityLabel={`${label} theme`}
+              accessibilityState={{ selected: isSelected }}
               style={[
                 styles.themeCard,
                 isSelected && { borderColor: theme.colors.primary },
@@ -64,7 +66,7 @@ export function SettingsScreen() {
 
       <SectionHeader
         title="Wallpaper Engine"
-        subtitle="Native Android WorkManager & WallpaperManager status"
+        subtitle="Native Android wallpaper application"
       />
 
       <GlassCard variant="surface">
@@ -72,10 +74,10 @@ export function SettingsScreen() {
           <ShieldCheck size={20} color={theme.colors.success} />
           <View style={{ flex: 1, marginLeft: theme.spacing.sm }}>
             <AppText variant="bodyMedium" weight="semibold">
-              Application Shell Ready
+              Wallpaper Engine Ready
             </AppText>
             <AppText variant="caption" style={{ marginTop: 2 }}>
-              React Native 0.88.1 • Native Kotlin automation bridge queued for Phase 7
+              React Native 0.88.1 • Native Kotlin WallpaperManager bridge
             </AppText>
           </View>
         </View>

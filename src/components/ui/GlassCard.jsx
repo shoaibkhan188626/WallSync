@@ -47,6 +47,7 @@ export function GlassCard({
   if (onPress) {
     return (
       <Pressable
+        accessibilityRole="button"
         onPress={onPress}
         style={({ pressed }) => [containerStyle, pressed && styles.pressed]}
         {...rest}

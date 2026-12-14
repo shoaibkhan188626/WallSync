@@ -17,8 +17,6 @@ import {
   ArrowLeft,
   Heart,
   FolderPlus,
-  Download,
-  Sliders,
   Wallpaper,
   ShieldCheck,
   User,
@@ -68,7 +66,7 @@ const TARGET_OPTIONS = [
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
 const IMAGE_HEADERS = {
-  'User-Agent': 'WallSync-Android/1.0 (https://github.com/wallsync; contact@wallsync.app)',
+  'User-Agent': 'WallSync-Android/1.0 (https://github.com/shoaibkhan188626/WallSync)',
 };
 function getTouchDistance(touches) {
   if (!touches || touches.length < 2) {
@@ -82,7 +80,7 @@ function getTouchDistance(touches) {
 export function WallpaperDetailsScreen({ route, navigation }) {
   const { wallpaper } = route.params;
   const { theme, isDark } = useTheme();
-  const { isFavorite, toggleFavorite } = useFavorites();
+  const { isFavorite, toggleFavorite, isReady } = useFavorites();
   const insets = useSafeAreaInsets();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
@@ -289,7 +287,12 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
     try {
       const targetUri = source.originalUrl || source.previewUrl;
-      await applyWallpaperFromUri(targetUri, targetKey);
+      const g = gestureStateRef.current;
+      await applyWallpaperFromUri(targetUri, targetKey, {
+        scale: g.scale,
+        offsetX: screenWidth ? g.offsetX / screenWidth : 0,
+        offsetY: screenHeight ? g.offsetY / screenHeight : 0,
+      });
       setStatusTone('success');
       setStatusMessage(`Applied to ${targetLabel}.`);
     } catch (error) {
@@ -300,10 +303,6 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     }
   };
 
-  const handlePlaceholderAction = label => {
-    setStatusTone('primary');
-    setStatusMessage(`${label} queued — connects in Phase 5–6.`);
-  };
 
   const imageDimensions = {
     position: 'absolute',
@@ -434,7 +433,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
               />
             }
             accessibilityLabel={liked ? 'Remove favorite' : 'Save favorite'}
-            onPress={() => toggleFavorite(wallpaper)}
+            onPress={() => isReady && toggleFavorite(wallpaper)}
             style={styles.darkGlassBtn}
           />
         </View>
@@ -506,22 +505,6 @@ export function WallpaperDetailsScreen({ route, navigation }) {
                 leftIcon={<Wallpaper size={17} color={primaryIconColor} />}
                 onPress={() => setApplySheetVisible(true)}
                 style={styles.primaryAction}
-              />
-              <IconButton
-                icon={<Sliders size={18} color={theme.colors.text} />}
-                variant="glass"
-                size="lg"
-                accessibilityLabel="Customize wallpaper"
-                onPress={() =>
-                  handlePlaceholderAction('Non-destructive editor')
-                }
-              />
-              <IconButton
-                icon={<Download size={18} color={theme.colors.text} />}
-                variant="glass"
-                size="lg"
-                accessibilityLabel="Download original"
-                onPress={() => handlePlaceholderAction('Original download')}
               />
             </View>
 
