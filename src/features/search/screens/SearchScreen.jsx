@@ -30,7 +30,9 @@ import {
   ToneColorFilter,
   WallpaperCard,
   WallpaperGridSkeleton,
+  ScrollTopFab,
 } from '../../../components';
+import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
 
 const PAGE_SIZE = 20;
 
@@ -56,6 +58,8 @@ export function SearchScreen({ navigation }) {
   const [warning, setWarning] = useState(null);
 
   const requestSeqRef = useRef(0);
+  const listRef = useRef(null);
+  const [showScrollTop, setShowScrollTop] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -139,6 +143,16 @@ export function SearchScreen({ navigation }) {
       return;
     }
     runSearch({ targetPage: page + 1, replace: false });
+  };
+
+  // Same back-to-top behaviour as Discover: shared threshold and
+  // ScrollTopFab component, animated scroll to offset 0.
+  const handleScroll = event => {
+    setShowScrollTop(shouldShowScrollTop(event.nativeEvent.contentOffset.y));
+  };
+
+  const scrollToTop = () => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: true });
   };
 
   const openDetails = wallpaper => {
@@ -308,7 +322,10 @@ export function SearchScreen({ navigation }) {
   return (
     <ScreenContainer>
       <FlatList
+        ref={listRef}
         data={hasActiveFilter && !loading ? results : []}
+        onScroll={handleScroll}
+        scrollEventThrottle={16}
         keyExtractor={item => item.id}
         numColumns={2}
         showsVerticalScrollIndicator={false}
@@ -331,6 +348,8 @@ export function SearchScreen({ navigation }) {
           />
         )}
       />
+
+      <ScrollTopFab visible={showScrollTop} onPress={scrollToTop} />
     </ScreenContainer>
   );
 }

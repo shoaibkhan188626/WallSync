@@ -110,7 +110,7 @@ describe('Phase 7 automation logic', () => {
     })).toEqual({
       enabled: true, target: 'both', intervalHours: 24, sourceType: 'favourites',
       collectionId: null, category: 'nature', wifiOnly: true, chargingOnly: false, mode: 'sequential',
-      timeAware: false, nightStartHour: 22, nightEndHour: 6, pauseOnBatterySaver: false,
+      timeAware: false, nightStartHour: 22, nightEndHour: 6, pauseOnBatterySaver: false, provider: 'all',
     });
     expect(normalizeAutomation({ intervalHours: 6 }).intervalHours).toBe(6);
   });

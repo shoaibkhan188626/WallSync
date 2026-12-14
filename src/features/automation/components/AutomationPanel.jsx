@@ -19,10 +19,15 @@ import {
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { API_BASE_URL } from '../../../config/api';
-import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
+import {
+  WALLPAPER_CATEGORIES,
+  WALLPAPER_PROVIDERS,
+} from '../../../utils/constants';
+import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import {
   AUTOMATION_INTERVALS_HOURS,
   AUTOMATION_MODE_OPTIONS,
+  automationProviderLabel,
   buildAutomationPayload,
   formatHourLabel,
   normalizeAutomation,
@@ -127,6 +132,11 @@ export function AutomationPanel() {
   const [rotating, setRotating] = useState(false);
   const lastSyncedSignatureRef = useRef('');
   const [vaultManifest, setVaultManifest] = useState({});
+  // Last-known live-category items for the offline snapshot, keyed by
+  // category|provider so a stale fetch can never seed another
+  // selection's snapshot. The native worker live-fetches on each run;
+  // this snapshot is only its offline/failure fallback.
+  const [categorySnapshot, setCategorySnapshot] = useState({ key: '', items: [] });
 
   // Phase C: vault manifest drives file:// preference in snapshot
   // URLs; subscribe so vault sync/clear updates payloads live.
@@ -144,23 +154,68 @@ export function AutomationPanel() {
     };
   }, []);
 
+  useEffect(() => {
+    if (config.sourceType !== 'category') {
+      return undefined;
+    }
+    const key = `${config.category}|${config.provider}`;
+    let cancelled = false;
+    fetchDiscoverWallpapers({
+      category: config.category,
+      provider: config.provider,
+      page: 1,
+      pageSize: 20,
+    })
+      .then(result => {
+        if (cancelled) return;
+        // Offline mock samples are never seeded into rotation: their
+        // provider is relabelled/unverified, so rotating them would
+        // misrepresent the selected source. Empty snapshot + live
+        // worker fetch is the honest fallback.
+        setCategorySnapshot({
+          key,
+          items:
+            result.isOfflineFallback || result.fetchFailed ? [] : result.items,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setCategorySnapshot({ key, items: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [config.sourceType, config.category, config.provider]);
+
   const context = useMemo(
     () => ({
       favoriteWallpapers: favoriteIds.map(id => getSavedWallpaperById(id)).filter(Boolean),
       collections,
       savedWallpapersMap,
       vaultManifest,
+      categoryWallpapers:
+        categorySnapshot.key === `${config.category}|${config.provider}`
+          ? categorySnapshot.items
+          : [],
     }),
-    [favoriteIds, collections, savedWallpapersMap, getSavedWallpaperById, vaultManifest],
+    [
+      favoriteIds,
+      collections,
+      savedWallpapersMap,
+      getSavedWallpaperById,
+      vaultManifest,
+      categorySnapshot,
+      config.category,
+      config.provider,
+    ],
   );
 
-  const validation = useMemo(
-    () =>
-      validateAutomation(
-        config,
-        buildAutomationPayload(config, { ...context, apiBaseUrl: API_BASE_URL }),
-      ),
+  const payload = useMemo(
+    () => buildAutomationPayload(config, { ...context, apiBaseUrl: API_BASE_URL }),
     [config, context],
+  );
+  const validation = useMemo(
+    () => validateAutomation(config, payload),
+    [config, payload],
   );
 
   useEffect(() => {
@@ -320,6 +375,40 @@ export function AutomationPanel() {
           onSelect={category => applyConfig({ ...config, category })}
         />
       )}
+
+      <AppText variant="label" style={styles.sectionLabel}>
+        PROVIDER
+      </AppText>
+      <ChipRow
+        theme={theme}
+        options={WALLPAPER_PROVIDERS.map(p => ({ key: p.id, label: p.label }))}
+        selectedKey={config.provider}
+        onSelect={provider => applyConfig({ ...config, provider })}
+      />
+      <AppText
+        variant="caption"
+        color="textSecondary"
+        style={{ marginTop: theme.spacing.xs }}
+      >
+        {config.provider === 'all'
+          ? 'Rotate from every source.'
+          : config.sourceType === 'category'
+            ? `Live category fetches only ${automationProviderLabel(config.provider)} wallpapers.`
+            : `Only ${automationProviderLabel(config.provider)} wallpapers in your ${
+                config.sourceType === 'collection' ? 'collection' : 'favourites'
+              } rotate.`}
+      </AppText>
+      {config.provider !== 'all' &&
+        config.sourceType !== 'category' &&
+        payload.snapshotUrls.length === 0 && (
+          <AppText
+            variant="caption"
+            color="danger"
+            style={{ marginTop: theme.spacing.xs }}
+          >
+            {validation.errors[0]}
+          </AppText>
+        )}
 
       <AppText variant="label" style={styles.sectionLabel}>
         MODE

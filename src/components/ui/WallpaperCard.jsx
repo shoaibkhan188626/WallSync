@@ -2,6 +2,7 @@ import React, { memo, useState } from 'react';
 import { View, Image, Pressable, StyleSheet } from 'react-native';
 import { Heart } from 'lucide-react-native';
 import { useTheme } from '../../hooks/useTheme';
+import { IMAGE_HEADERS } from '../../utils/constants';
 import { AppText } from './AppText';
 
 function WallpaperCardComponent({
@@ -45,9 +46,16 @@ function WallpaperCardComponent({
         style,
       ]}
     >
+      {/* resizeMethod="resize" decodes at the card's real pixel size
+          (~520x840 on a 1080-wide phone) instead of Fresco's default
+          scale path, and fadeDuration 0 drops the default 300ms
+          fade that left recycled cards looking soft/washed while
+          scrolling. Headers match Details (see IMAGE_HEADERS). */}
       <Image
-        source={{ uri: imageUri }}
+        source={{ uri: imageUri, headers: IMAGE_HEADERS }}
         resizeMode="cover"
+        resizeMethod="resize"
+        fadeDuration={0}
         onError={() => {
           if (
             imageUri !== source.originalUrl &&

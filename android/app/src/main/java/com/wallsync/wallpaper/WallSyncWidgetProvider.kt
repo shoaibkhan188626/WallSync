@@ -115,13 +115,20 @@ class WallSyncWidgetProvider : AppWidgetProvider() {
       manager.updateAppWidget(id, views)
     }
 
-    private fun sourceLabel(context: Context, payload: JSONObject): String =
-      when (payload.optString("sourceType", "favourites")) {
+    private fun sourceLabel(context: Context, payload: JSONObject): String {
+      val base = when (payload.optString("sourceType", "favourites")) {
         "collection" -> context.getString(R.string.widget_source_collection)
         "category" -> payload.optString("category", "nature")
           .replaceFirstChar { it.uppercase() }
         else -> context.getString(R.string.widget_source_favourites)
       }
+      val provider = RotationPicker.payloadProvider(payload)
+      return if (provider == "all") {
+        base
+      } else {
+        "$base · ${provider.replaceFirstChar { it.uppercase() }}"
+      }
+    }
 
     private fun targetLabel(context: Context, payload: JSONObject): String =
       when (payload.optString("target", "both")) {

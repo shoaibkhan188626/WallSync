@@ -31,6 +31,24 @@ internal object RotationPicker {
 
   data class Pick(val url: String, val index: Int, val bagJson: String?)
 
+  // Rotation provider filter, mirrored from src/utils/automation.js
+  // (normalizeAutomationProvider). Payloads written before the
+  // provider selector existed have no provider field and default to
+  // "all" — every source, exactly as before. Unknown values also
+  // collapse to "all" rather than filtering rotation to nothing.
+  val PROVIDERS = setOf(
+    "all", "nasa", "openverse", "wikimedia", "unsplash",
+    "artic", "inaturalist", "smithsonian"
+  )
+
+  fun normalizeProvider(raw: String?): String {
+    val id = raw?.trim()?.lowercase().orEmpty()
+    return if (id in PROVIDERS) id else "all"
+  }
+
+  fun payloadProvider(payload: JSONObject): String =
+    normalizeProvider(payload.optString("provider", "all"))
+
   fun sourceSignature(payload: JSONObject): String {
     val sourceType = payload.optString("sourceType", "favourites")
     val scope = when (sourceType) {
@@ -38,7 +56,12 @@ internal object RotationPicker {
       "category" -> payload.optString("category", "nature")
       else -> ""
     }
-    return "$sourceType|$scope"
+    // Provider rescopes the shuffle bag; "all" adds no suffix so
+    // pre-provider payloads keep their existing bag untouched
+    // (mirrors rotationSourceSignature in automation.js).
+    val provider = payloadProvider(payload)
+    val providerSuffix = if (provider == "all") "" else "|$provider"
+    return "$sourceType|$scope$providerSuffix"
   }
 
   // Same "dark" threshold the backend tone filter uses (Phase B).

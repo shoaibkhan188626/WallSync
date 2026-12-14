@@ -1,7 +1,7 @@
 // Wallpaper auto-rotation config (Phase 7). Pure logic only — persistence
 // and the native WorkManager bridge live in services/automationService.js,
 // scheduling itself is native (WallpaperRotationWorker).
-import { WALLPAPER_CATEGORIES } from './constants';
+import { WALLPAPER_CATEGORIES, WALLPAPER_PROVIDERS } from './constants';
 import { vaultFileUriFor } from './vault';
 
 export const AUTOMATION_INTERVALS_HOURS = [1, 6, 12, 24];
@@ -29,6 +29,20 @@ export const AUTOMATION_MODE_OPTIONS = [
   },
 ];
 export const MAX_SNAPSHOT_URLS = 50;
+// Rotation provider filter: 'all' (every source, the pre-existing
+// behaviour) or one of the seven backend providers. Mirrored in
+// Kotlin (RotationPicker.normalizeProvider) — keep in sync.
+export const AUTOMATION_PROVIDERS = WALLPAPER_PROVIDERS.map(p => p.id);
+
+export function normalizeAutomationProvider(provider) {
+  const id = String(provider || 'all').toLowerCase();
+  return AUTOMATION_PROVIDERS.includes(id) ? id : 'all';
+}
+
+export function automationProviderLabel(provider) {
+  const id = normalizeAutomationProvider(provider);
+  return WALLPAPER_PROVIDERS.find(p => p.id === id)?.label || 'All Sources';
+}
 
 export const DEFAULT_AUTOMATION = Object.freeze({
   enabled: false,
@@ -49,6 +63,10 @@ export const DEFAULT_AUTOMATION = Object.freeze({
   // of day) and default off for the same upgrade-safety reason.
   // Manual Rotate Now / widget / tile always bypass it (native side).
   pauseOnBatterySaver: false,
+  // Provider filter for rotation. Default 'all': existing configs
+  // (no provider field) and old native payloads keep rotating from
+  // every source exactly as before.
+  provider: 'all',
 });
 
 const CATEGORY_IDS = WALLPAPER_CATEGORIES.map(c => c.id);
@@ -101,6 +119,7 @@ export function normalizeAutomation(config = {}) {
     ),
     nightEndHour: normalizeHour(source.nightEndHour, DEFAULT_AUTOMATION.nightEndHour),
     pauseOnBatterySaver: Boolean(source.pauseOnBatterySaver),
+    provider: normalizeAutomationProvider(source.provider),
   };
 }
 
@@ -216,9 +235,22 @@ export function buildSnapshotItems(
   } else {
     items = categoryWallpapers;
   }
+  // Provider filter applies to every source: favourites/collection
+  // items carry source.provider in their saved snapshot, and any
+  // category items the caller fetched are re-checked here so an
+  // unfiltered list can never leak other providers into rotation.
+  // Imported favourites (provider 'imported') only rotate under
+  // 'all' — they have no provider to match.
+  const providerItems =
+    cfg.provider === 'all'
+      ? items
+      : items.filter(
+          item =>
+            String(item?.source?.provider || '').toLowerCase() === cfg.provider,
+        );
   const snapshot = [];
   const seenUrls = new Set();
-  for (const item of items) {
+  for (const item of providerItems) {
     // Phase C: prefer the offline vault copy so rotation works with no
     // network at all. Manifest only ever contains favourited items, so
     // a pruned/unfavourited wallpaper cannot leave a dangling file URL.
@@ -228,6 +260,13 @@ export function buildSnapshotItems(
       snapshot.push({
         url,
         luminance: luminanceFromHex(item?.metadata?.dominantColor),
+        // Captured so the native worker can re-check the provider
+        // filter against the stored snapshot (and so a payload built
+        // for one provider can never rotate another's wallpapers).
+        provider:
+          typeof item?.source?.provider === 'string'
+            ? item.source.provider.toLowerCase()
+            : null,
       });
     }
     if (snapshot.length >= MAX_SNAPSHOT_URLS) {
@@ -257,6 +296,10 @@ export function buildAutomationPayload(config, context = {}) {
   const cfg = normalizeAutomation(config);
   const snapshotItems = buildSnapshotItems(cfg, context);
   return {
+    // cfg carries provider (normalized, 'all' default) — the native
+    // worker reads it for the live category fetch and snapshot
+    // filtering; payloads from older versions lack it and default
+    // to 'all' there.
     ...cfg,
     apiBaseUrl: typeof context.apiBaseUrl === 'string' ? context.apiBaseUrl : '',
     // snapshotUrls kept for older native readers (widget); snapshotItems
@@ -275,11 +318,20 @@ export function validateAutomation(config, payload) {
     errors.push('Pick a collection to rotate from.');
   }
   if (cfg.sourceType !== 'category' && snapshotUrls.length === 0) {
-    errors.push(
-      cfg.sourceType === 'favourites'
-        ? 'Add at least one favourite wallpaper first.'
-        : 'That collection has no wallpapers yet.',
-    );
+    if (cfg.provider !== 'all') {
+      const label = automationProviderLabel(cfg.provider);
+      errors.push(
+        cfg.sourceType === 'favourites'
+          ? `No favourites from ${label} to rotate from. Add one or choose All Sources.`
+          : `That collection has no ${label} wallpapers to rotate from. Choose All Sources or another provider.`,
+      );
+    } else {
+      errors.push(
+        cfg.sourceType === 'favourites'
+          ? 'Add at least one favourite wallpaper first.'
+          : 'That collection has no wallpapers yet.',
+      );
+    }
   }
   if (cfg.sourceType === 'category' && isPlaceholderApiBaseUrl(payload?.apiBaseUrl)) {
     if (snapshotUrls.length === 0) {
@@ -323,7 +375,12 @@ export function rotationSourceSignature(config) {
       : cfg.sourceType === 'category'
         ? cfg.category
         : '';
-  return `${cfg.sourceType}|${scope}`;
+  // Provider rescopes the shuffle bag, so switching provider starts
+  // a fresh no-repeat cycle for that provider's pool. 'all' adds no
+  // suffix: pre-provider configs keep their existing bag (and
+  // signature) untouched, and returning to All Sources resumes it.
+  const providerSuffix = cfg.provider === 'all' ? '' : `|${cfg.provider}`;
+  return `${cfg.sourceType}|${scope}${providerSuffix}`;
 }
 
 export function shuffleUrls(urls, rng = Math.random) {

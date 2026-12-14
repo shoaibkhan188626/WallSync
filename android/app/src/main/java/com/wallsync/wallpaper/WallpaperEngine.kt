@@ -92,11 +92,25 @@ internal object WallpaperEngine {
 
     withResolvedImageFile(context, sourceUri) { imageFile ->
       val (screenWidth, screenHeight) = getPhysicalScreenSize(context)
+      // Render at the size the launcher actually wants, not just the
+      // physical screen: desiredMinimumWidth/Height is commonly
+      // wider than the display (scrolling/parallax home screens),
+      // and handing the system a screen-sized bitmap makes it
+      // upscale/crop that bitmap itself — a real softness source on
+      // the home screen even from a sharp original. Suggesting the
+      // same dimensions we render keeps the system's own scaling
+      // out of the path. Capped for memory (see resolveRenderSize).
+      val (renderWidth, renderHeight) = resolveRenderSize(
+        screenWidth,
+        screenHeight,
+        wallpaperManager.desiredMinimumWidth,
+        wallpaperManager.desiredMinimumHeight
+      )
       try {
-        wallpaperManager.suggestDesiredDimensions(screenWidth, screenHeight)
+        wallpaperManager.suggestDesiredDimensions(renderWidth, renderHeight)
       } catch (_: Exception) {
       }
-      val framed = renderFramed(context, imageFile, screenWidth, screenHeight, crop, edits)
+      val framed = renderFramed(context, imageFile, renderWidth, renderHeight, crop, edits)
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
           wallpaperManager.setBitmap(framed, null, true, flags)
@@ -686,6 +700,37 @@ internal object WallpaperEngine {
     }
   }
 
+  /**
+   * Target render size for an applied wallpaper: per-axis
+   * max(screen, desiredMinimum), so we never render below the
+   * physical display and never below what the launcher asked for.
+   * desiredMinimum values <= 0 mean "no preference" and are ignored.
+   *
+   * Memory cap: a pathological desired size (foldables, OEM bugs)
+   * is scaled down proportionally to MAX_RENDER_PIXELS — but never
+   * below the screen size on either axis, since undershooting the
+   * display is the softness this exists to fix. 16 MP in ARGB_8888
+   * is ~64 MB for the framed bitmap; the common desired size
+   * (e.g. 2160x2400 on a 1080x2400 phone, ~5.2 MP / ~21 MB) sits
+   * well under the cap.
+   */
+  internal fun resolveRenderSize(
+    screenWidth: Int,
+    screenHeight: Int,
+    desiredWidth: Int,
+    desiredHeight: Int
+  ): Pair<Int, Int> {
+    var width = max(screenWidth, desiredWidth)
+    var height = max(screenHeight, desiredHeight)
+    val pixels = width.toLong() * height.toLong()
+    if (pixels > MAX_RENDER_PIXELS) {
+      val scale = kotlin.math.sqrt(MAX_RENDER_PIXELS.toDouble() / pixels.toDouble())
+      width = max(screenWidth, (width * scale).toInt())
+      height = max(screenHeight, (height * scale).toInt())
+    }
+    return Pair(width.coerceAtLeast(1), height.coerceAtLeast(1))
+  }
+
   private fun getPhysicalScreenSize(context: Context): Pair<Int, Int> {
     try {
       val windowManager =
@@ -803,4 +848,5 @@ internal object WallpaperEngine {
   private const val MAX_DOWNLOAD_BYTES = 50L * 1024L * 1024L // 50 MB
   private const val MAX_REDIRECTS = 5
   private const val STALE_TEMP_AGE_MS = 60L * 60L * 1000L // 1 hour
+  private const val MAX_RENDER_PIXELS = 16_000_000L
 }

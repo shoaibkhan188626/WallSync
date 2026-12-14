@@ -95,7 +95,11 @@ class WallpaperRotationWorker(
   params: WorkerParameters
 ) : Worker(appContext, params) {
 
-  private data class Candidate(val url: String, val luminance: Double?)
+  private data class Candidate(
+    val url: String,
+    val luminance: Double?,
+    val provider: String? = null
+  )
 
   override fun doWork(): Result {
     // Read before the payload check so even a missing-payload manual
@@ -144,13 +148,27 @@ class WallpaperRotationWorker(
       )
 
     val online = isOnline(applicationContext)
-    val candidateItems = when {
+    val unfilteredItems = when {
       // Phase C: offline (e.g. airplane mode) rotation uses vault
       // file:// candidates only — remote URLs would just fail.
       !online -> snapshotItems.filter { it.url.startsWith("file://") }
       sourceType == "category" ->
         fetchLiveCategoryItems(payload, night).ifEmpty { snapshotItems }
       else -> snapshotItems
+    }
+    // Provider filter re-checked natively against each candidate's
+    // captured provider, so a stored snapshot can never rotate a
+    // different provider's wallpaper than the one selected. Old
+    // payloads have no provider field (normalized to "all", no
+    // filtering) and their snapshot items have no provider either —
+    // the two absences only ever occur together. A specific provider
+    // with no matching candidates fails honestly below instead of
+    // silently rotating something else.
+    val provider = RotationPicker.payloadProvider(payload)
+    val candidateItems = if (provider == "all") {
+      unfilteredItems
+    } else {
+      unfilteredItems.filter { it.provider == provider }
     }
     val candidates = candidateItems.map { it.url }
 
@@ -251,7 +269,9 @@ class WallpaperRotationWorker(
         } else {
           null
         }
-        items.add(Candidate(url, luminance))
+        val itemProvider = obj.optString("provider").trim().lowercase()
+          .ifBlank { null }
+        items.add(Candidate(url, luminance, itemProvider))
       }
     }
     return items
@@ -292,13 +312,16 @@ class WallpaperRotationWorker(
       return emptyList()
     }
     val category = URLEncoder.encode(payload.optString("category", "nature"), "UTF-8")
+    // Provider selector: normalized against the allowlist (missing
+    // in old payloads = "all", the previous hardcoded value).
+    val provider = RotationPicker.payloadProvider(payload)
     var connection: HttpURLConnection? = null
     return try {
       // Phase D: at night ask the backend for dark wallpapers
       // (tone contract from Phase B); daytime fetch is unchanged.
       val tone = if (night) "&tone=dark" else ""
       val url = URL(
-        "$apiBaseUrl/v1/discover?category=$category&provider=all&page=1&pageSize=20$tone"
+        "$apiBaseUrl/v1/discover?category=$category&provider=$provider&page=1&pageSize=20$tone"
       )
       connection = (url.openConnection() as HttpURLConnection).apply {
         connectTimeout = 10_000
@@ -332,8 +355,14 @@ class WallpaperRotationWorker(
         ) {
           val dominantColor = item.optJSONObject("metadata")
             ?.optString("dominantColor")?.ifBlank { null }
+          val itemProvider = source.optString("provider").trim().lowercase()
+            .ifBlank { null }
           items.add(
-            Candidate(imageUrl, RotationPicker.luminanceFromHex(dominantColor))
+            Candidate(
+              imageUrl,
+              RotationPicker.luminanceFromHex(dominantColor),
+              itemProvider
+            )
           )
         }
       }
