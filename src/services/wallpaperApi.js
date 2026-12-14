@@ -6,7 +6,9 @@ import {
   friendlyApiMessage,
   normalizeCategory,
   normalizeProvider,
+  normalizeSeed,
   sanitizeQuery,
+  seededShuffle,
 } from '../utils/apiContract';
 
 // Respect backend 429 Retry-After: do not hammer while cooling down.
@@ -71,11 +73,13 @@ export async function fetchDiscoverWallpapers({
   provider = 'all',
   page = 1,
   pageSize = 20,
+  seed = null,
 } = {}) {
   category = normalizeCategory(category);
   provider = normalizeProvider(provider);
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
+  seed = normalizeSeed(seed);
   try {
     const blocked = cooldownError();
     if (blocked) throw blocked;
@@ -85,6 +89,11 @@ export async function fetchDiscoverWallpapers({
       page: String(page),
       pageSize: String(pageSize),
     });
+    // Seeded only on pull-to-refresh (and its pagination): the backend
+    // offsets provider pages + shuffles deterministically per seed.
+    if (seed) {
+      params.set('seed', seed);
+    }
 
     const response = await apiRequest(`/v1/discover?${params.toString()}`);
     const liveItems = response.data || [];
@@ -100,7 +109,11 @@ export async function fetchDiscoverWallpapers({
     return errorResult({
       error,
       page,
-      fallbackItems: page === 1 ? filterMockCatalog({ category, provider }) : [],
+      // Offline refresh should still visibly change the feed.
+      fallbackItems:
+        page === 1
+          ? seededShuffle(filterMockCatalog({ category, provider }), seed)
+          : [],
     });
   }
 }

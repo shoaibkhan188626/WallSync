@@ -5,6 +5,8 @@ export const MAX_QUERY_LENGTH = 100;
 export const MAX_PAGE = 100;
 export const MIN_PAGE_SIZE = 6;
 export const MAX_PAGE_SIZE = 40;
+export const MAX_SEED_LENGTH = 32;
+const SEED_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 const CATEGORY_IDS = new Set(WALLPAPER_CATEGORIES.map(c => c.id));
 const PROVIDER_IDS = new Set(WALLPAPER_PROVIDERS.map(p => p.id));
@@ -34,6 +36,51 @@ export function normalizeProvider(provider) {
   const id = String(provider || 'all').toLowerCase();
   return PROVIDER_IDS.has(id) ? id : 'all';
 }
+
+/**
+ * Discover refresh seed (backend parseSeed contract): a short opaque
+ * token, or null. Invalid seeds are omitted rather than sent, so the
+ * backend never 400s a refresh the app generated.
+ */
+export function normalizeSeed(seed) {
+  if (typeof seed !== 'string') return null;
+  if (
+    seed.length === 0 ||
+    seed.length > MAX_SEED_LENGTH ||
+    !SEED_PATTERN.test(seed)
+  ) {
+    return null;
+  }
+  return seed;
+}
+
+/** Deterministic shuffle for the offline mock fallback on refresh. */
+/* eslint-disable no-bitwise -- FNV-1a hash + mulberry32 PRNG */
+export function seededShuffle(items, seed) {
+  const shuffled = [...items];
+  const normalized = normalizeSeed(seed);
+  if (!normalized || shuffled.length < 2) return shuffled;
+  let state = 0x811c9dc5;
+  for (let i = 0; i < normalized.length; i += 1) {
+    state ^= normalized.charCodeAt(i);
+    state = Math.imul(state, 0x01000193);
+  }
+  state >>>= 0;
+  const random = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled;
+}
+
+/* eslint-enable no-bitwise */
 
 /** User-facing message; never surface raw provider/server detail. */
 export function friendlyApiMessage(error) {
