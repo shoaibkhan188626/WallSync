@@ -1,0 +1,189 @@
+package com.wallsync.wallpaper
+
+import android.content.Context
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/**
+ * Phase 7 auto-rotation. WorkManager persists the schedule across process
+ * death and reboot, so no RECEIVE_BOOT_COMPLETED permission is needed.
+ *
+ * Config arrives as a JSON payload built in JS (automationService.js) and
+ * stored in SharedPreferences by WallSyncAutomationModule, so this worker
+ * runs with the JS runtime dead. For a live category it fetches the backend
+ * discover endpoint using the apiBaseUrl from that payload (JS config is the
+ * single source of truth — nothing is hardcoded here); on any failure it
+ * falls back to the offline snapshot URLs in the payload.
+ */
+internal object AutomationStore {
+  const val PREFS_NAME = "wallsync_automation"
+  const val KEY_PAYLOAD = "payload_json"
+  const val KEY_LAST_INDEX = "last_index"
+  const val KEY_LAST_URL = "last_url"
+  const val KEY_LAST_RUN_AT = "last_run_at"
+  const val KEY_LAST_ERROR = "last_error"
+
+  fun storePayload(context: Context, payloadJson: String) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit().putString(KEY_PAYLOAD, payloadJson).apply()
+  }
+
+  fun readPayload(context: Context): JSONObject? {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_PAYLOAD, null) ?: return null
+    return try {
+      JSONObject(raw)
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  fun recordResult(context: Context, index: Int, url: String?, error: String?) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+      .putInt(KEY_LAST_INDEX, index)
+      .putString(KEY_LAST_URL, url)
+      .putLong(KEY_LAST_RUN_AT, System.currentTimeMillis())
+      .putString(KEY_LAST_ERROR, error)
+      .apply()
+  }
+}
+
+class WallpaperRotationWorker(
+  appContext: Context,
+  params: WorkerParameters
+) : Worker(appContext, params) {
+
+  override fun doWork(): Result {
+    val payload = AutomationStore.readPayload(applicationContext)
+      ?: return Result.failure()
+
+    val target = payload.optString("target", "both")
+    val sourceType = payload.optString("sourceType", "favourites")
+    val snapshotUrls = jsonArrayToUrls(payload.optJSONArray("snapshotUrls"))
+
+    val candidates = if (sourceType == "category") {
+      fetchLiveCategoryUrls(payload).ifEmpty { snapshotUrls }
+    } else {
+      snapshotUrls
+    }
+
+    if (candidates.isEmpty()) {
+      AutomationStore.recordResult(
+        applicationContext, -1, null,
+        "No wallpapers available for rotation source \"$sourceType\"."
+      )
+      return Result.failure()
+    }
+
+    val prefs = applicationContext.getSharedPreferences(
+      AutomationStore.PREFS_NAME, Context.MODE_PRIVATE
+    )
+    val lastIndex = prefs.getInt(AutomationStore.KEY_LAST_INDEX, -1)
+    val lastUrl = prefs.getString(AutomationStore.KEY_LAST_URL, null)
+    var index = (lastIndex + 1).mod(candidates.size)
+    if (candidates.size > 1 && candidates[index] == lastUrl) {
+      index = (index + 1) % candidates.size
+    }
+    val url = candidates[index]
+
+    return try {
+      WallpaperEngine.applyWallpaper(
+        applicationContext, url, target,
+        WallpaperEngine.Crop(), WallpaperEngine.Edits()
+      )
+      AutomationStore.recordResult(applicationContext, index, url, null)
+      Result.success()
+    } catch (e: WallpaperException) {
+      AutomationStore.recordResult(
+        applicationContext, lastIndex, lastUrl, "${e.code}: ${e.message}"
+      )
+      // Transient download problems are worth a WorkManager retry with
+      // backoff; everything else waits for the next scheduled run.
+      if (e.code == "DOWNLOAD_FAILED" && runAttemptCount < MAX_RETRIES) {
+        Result.retry()
+      } else {
+        Result.failure()
+      }
+    } catch (e: Throwable) {
+      AutomationStore.recordResult(
+        applicationContext, lastIndex, lastUrl, e.message ?: "Rotation failed."
+      )
+      Result.failure()
+    }
+  }
+
+  private fun jsonArrayToUrls(array: JSONArray?): List<String> {
+    if (array == null) return emptyList()
+    val urls = mutableListOf<String>()
+    for (i in 0 until array.length()) {
+      val url = array.optString(i)
+      if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("file://")) {
+        if (!urls.contains(url)) urls.add(url)
+      }
+    }
+    return urls
+  }
+
+  /** Best-effort live fetch; empty list means "use the offline snapshot". */
+  private fun fetchLiveCategoryUrls(payload: JSONObject): List<String> {
+    val apiBaseUrl = payload.optString("apiBaseUrl", "").trimEnd('/')
+    if (!apiBaseUrl.startsWith("http") ||
+      apiBaseUrl.contains("YOUR-WALLSYNC-API") ||
+      apiBaseUrl.contains("example.com")
+    ) {
+      return emptyList()
+    }
+    val category = URLEncoder.encode(payload.optString("category", "nature"), "UTF-8")
+    var connection: HttpURLConnection? = null
+    return try {
+      val url = URL("$apiBaseUrl/v1/discover?category=$category&provider=all&page=1&pageSize=20")
+      connection = (url.openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10_000
+        readTimeout = 15_000
+        setRequestProperty("Accept", "application/json")
+        setRequestProperty("User-Agent", "WallSync-Android/1.0")
+      }
+      if (connection.responseCode !in 200..299) return emptyList()
+      val body = connection.inputStream.use { input ->
+        val buffer = ByteArray(16 * 1024)
+        val out = StringBuilder()
+        var total = 0
+        while (true) {
+          val read = input.read(buffer)
+          if (read == -1) break
+          total += read
+          if (total > MAX_RESPONSE_BYTES) return emptyList()
+          out.append(String(buffer, 0, read, Charsets.UTF_8))
+        }
+        out.toString()
+      }
+      val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
+      val urls = mutableListOf<String>()
+      for (i in 0 until data.length()) {
+        val source = data.optJSONObject(i)?.optJSONObject("source") ?: continue
+        val imageUrl = source.optString("originalUrl")
+          .ifBlank { source.optString("previewUrl") }
+        if ((imageUrl.startsWith("http://") || imageUrl.startsWith("https://")) &&
+          !urls.contains(imageUrl)
+        ) {
+          urls.add(imageUrl)
+        }
+      }
+      urls
+    } catch (_: Exception) {
+      emptyList()
+    } finally {
+      connection?.disconnect()
+    }
+  }
+
+  private companion object {
+    const val MAX_RETRIES = 2
+    const val MAX_RESPONSE_BYTES = 1024 * 1024
+  }
+}

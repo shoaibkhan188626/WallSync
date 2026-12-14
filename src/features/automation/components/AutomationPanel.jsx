@@ -1,0 +1,309 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, Pressable, Switch, StyleSheet } from 'react-native';
+import { RefreshCw, Wifi, BatteryCharging } from 'lucide-react-native';
+import { useTheme } from '../../../hooks/useTheme';
+import { useFavorites } from '../../../hooks/useFavorites';
+import { API_BASE_URL } from '../../../config/api';
+import { WALLPAPER_CATEGORIES } from '../../../utils/constants';
+import {
+  AUTOMATION_INTERVALS_HOURS,
+  buildAutomationPayload,
+  normalizeAutomation,
+  validateAutomation,
+} from '../../../utils/automation';
+import {
+  getAutomationStatus,
+  loadAutomation,
+  rotateNow,
+  syncAutomation,
+} from '../../../services/automationService';
+import { GlassCard, AppText, AppButton, Divider } from '../../../components';
+
+const TARGET_OPTIONS = [
+  { key: 'home', label: 'Home' },
+  { key: 'lock', label: 'Lock' },
+  { key: 'both', label: 'Both' },
+];
+const SOURCE_OPTIONS = [
+  { key: 'favourites', label: 'Favourites' },
+  { key: 'collection', label: 'Collection' },
+  { key: 'category', label: 'Live category' },
+];
+
+function ChipRow({ options, selectedKey, onSelect, theme }) {
+  return (
+    <View style={styles.chipRow}>
+      {options.map(({ key, label }) => {
+        const selected = key === selectedKey;
+        return (
+          <Pressable
+            key={String(key)}
+            onPress={() => onSelect(key)}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ selected }}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: selected ? theme.colors.primary : theme.colors.glass,
+                borderColor: selected ? theme.colors.primary : theme.colors.glassBorder,
+                borderRadius: theme.radius.full,
+              },
+            ]}
+          >
+            <AppText
+              variant="caption"
+              weight="semibold"
+              color={selected ? theme.colors.background : 'text'}
+            >
+              {label}
+            </AppText>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+export function AutomationPanel() {
+  const { theme } = useTheme();
+  const { favoriteIds, collections, savedWallpapersMap, getSavedWallpaperById, isReady } =
+    useFavorites();
+  const [config, setConfig] = useState(() => normalizeAutomation({}));
+  const [loaded, setLoaded] = useState(false);
+  const [message, setMessage] = useState('');
+  const [status, setStatus] = useState(null);
+  const [rotating, setRotating] = useState(false);
+  const lastSyncedSignatureRef = useRef('');
+
+  const context = useMemo(
+    () => ({
+      favoriteWallpapers: favoriteIds.map(id => getSavedWallpaperById(id)).filter(Boolean),
+      collections,
+      savedWallpapersMap,
+    }),
+    [favoriteIds, collections, savedWallpapersMap, getSavedWallpaperById],
+  );
+
+  const validation = useMemo(
+    () =>
+      validateAutomation(
+        config,
+        buildAutomationPayload(config, { ...context, apiBaseUrl: API_BASE_URL }),
+      ),
+    [config, context],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const saved = await loadAutomation();
+      if (!cancelled) {
+        setConfig(saved);
+        setLoaded(true);
+      }
+      const nativeStatus = await getAutomationStatus();
+      if (!cancelled) {
+        setStatus(nativeStatus);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const applyConfig = useCallback(
+    async next => {
+      const normalized = normalizeAutomation(next);
+      setConfig(normalized);
+      const result = await syncAutomation(normalized, context);
+      lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+      if (!normalized.enabled) {
+        setMessage('Auto-rotation is off.');
+      } else if (!result.validation.valid) {
+        setMessage(result.validation.errors[0]);
+      } else if (result.synced) {
+        setMessage(
+          result.validation.warnings[0] ||
+            `Rotating every ${normalized.intervalHours}h via WorkManager.`,
+        );
+      } else {
+        setMessage('Saved. Native scheduler unavailable — rebuild the Android app.');
+      }
+    },
+    [context],
+  );
+
+  // Keep the native offline snapshot fresh when favourites/collections
+  // change while rotation is enabled.
+  useEffect(() => {
+    if (!loaded || !isReady || !config.enabled) {
+      return undefined;
+    }
+    const payload = buildAutomationPayload(config, { ...context, apiBaseUrl: API_BASE_URL });
+    const signature = JSON.stringify(payload);
+    if (signature === lastSyncedSignatureRef.current) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      syncAutomation(config, context)
+        .then(result => {
+          lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+        })
+        .catch(() => {});
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [loaded, isReady, config, context]);
+
+  const handleRotateNow = async () => {
+    setRotating(true);
+    try {
+      await rotateNow(config, context);
+      setMessage('Rotation queued — wallpaper will change shortly.');
+      setTimeout(() => {
+        getAutomationStatus().then(setStatus).catch(() => {});
+      }, 2500);
+    } catch (error) {
+      setMessage(error?.message || 'Unable to rotate now.');
+    } finally {
+      setRotating(false);
+    }
+  };
+
+  const lastRunText = status?.lastRunAt
+    ? `Last rotation: ${new Date(status.lastRunAt).toLocaleString()}`
+    : 'No rotation has run yet.';
+
+  return (
+    <GlassCard variant="surface" padding="lg" radius="xl">
+      <View style={styles.row}>
+        <View style={{ flex: 1, marginRight: theme.spacing.sm }}>
+          <AppText variant="bodyMedium" weight="semibold">
+            Auto-rotate wallpaper
+          </AppText>
+          <AppText variant="caption" style={{ marginTop: 2 }}>
+            WorkManager schedule — survives app close and reboot.
+          </AppText>
+        </View>
+        <Switch
+          value={config.enabled}
+          onValueChange={enabled => applyConfig({ ...config, enabled })}
+          accessibilityLabel="Enable auto-rotation"
+        />
+      </View>
+
+      <Divider spacing="md" />
+      <AppText variant="label">TARGET</AppText>
+      <ChipRow
+        theme={theme}
+        options={TARGET_OPTIONS}
+        selectedKey={config.target}
+        onSelect={target => applyConfig({ ...config, target })}
+      />
+
+      <AppText variant="label" style={styles.sectionLabel}>
+        EVERY
+      </AppText>
+      <ChipRow
+        theme={theme}
+        options={AUTOMATION_INTERVALS_HOURS.map(h => ({ key: h, label: `${h}h` }))}
+        selectedKey={config.intervalHours}
+        onSelect={intervalHours => applyConfig({ ...config, intervalHours })}
+      />
+
+      <AppText variant="label" style={styles.sectionLabel}>
+        SOURCE
+      </AppText>
+      <ChipRow
+        theme={theme}
+        options={SOURCE_OPTIONS}
+        selectedKey={config.sourceType}
+        onSelect={sourceType => applyConfig({ ...config, sourceType })}
+      />
+
+      {config.sourceType === 'collection' &&
+        (collections.length === 0 ? (
+          <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
+            No collections yet — create one from a wallpaper's details.
+          </AppText>
+        ) : (
+          <ChipRow
+            theme={theme}
+            options={collections.map(c => ({ key: c.id, label: c.name }))}
+            selectedKey={config.collectionId}
+            onSelect={collectionId => applyConfig({ ...config, collectionId })}
+          />
+        ))}
+
+      {config.sourceType === 'category' && (
+        <ChipRow
+          theme={theme}
+          options={WALLPAPER_CATEGORIES.map(c => ({ key: c.id, label: c.label }))}
+          selectedKey={config.category}
+          onSelect={category => applyConfig({ ...config, category })}
+        />
+      )}
+
+      <Divider spacing="md" />
+      <View style={styles.row}>
+        <Wifi size={17} color={theme.colors.textSecondary} />
+        <AppText variant="caption" style={{ flex: 1, marginLeft: theme.spacing.sm }}>
+          Wi-Fi only (unmetered network)
+        </AppText>
+        <Switch
+          value={config.wifiOnly}
+          onValueChange={wifiOnly => applyConfig({ ...config, wifiOnly })}
+          accessibilityLabel="Wi-Fi only"
+        />
+      </View>
+      <View style={[styles.row, { marginTop: theme.spacing.sm }]}>
+        <BatteryCharging size={17} color={theme.colors.textSecondary} />
+        <AppText variant="caption" style={{ flex: 1, marginLeft: theme.spacing.sm }}>
+          Only while charging
+        </AppText>
+        <Switch
+          value={config.chargingOnly}
+          onValueChange={chargingOnly => applyConfig({ ...config, chargingOnly })}
+          accessibilityLabel="Only while charging"
+        />
+      </View>
+
+      <AppButton
+        title={rotating ? 'Queuing…' : 'Rotate Now'}
+        variant="glass"
+        loading={rotating}
+        leftIcon={<RefreshCw size={16} color={theme.colors.text} />}
+        onPress={handleRotateNow}
+        style={{ marginTop: theme.spacing.md }}
+      />
+
+      {Boolean(message) && (
+        <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
+          {message}
+        </AppText>
+      )}
+      {!validation.valid && config.enabled && (
+        <AppText variant="caption" color="danger" style={{ marginTop: theme.spacing.xs }}>
+          {validation.errors[0]}
+        </AppText>
+      )}
+      <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.xs }}>
+        {lastRunText}
+        {status?.lastError ? ` Last error: ${status.lastError}` : ''}
+      </AppText>
+    </GlassCard>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center' },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  chip: {
+    minHeight: 38,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  sectionLabel: { marginTop: 16 },
+});

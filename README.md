@@ -5,6 +5,24 @@ Discover/search wallpapers from the WallSync backend, preview with pinch-zoom
 and pan, apply the framed crop to home/lock/both screens, and save favourites
 and collections on-device.
 
+- **Download to gallery:** Details → Download saves to `Pictures/WallSync`
+  via MediaStore (`IS_PENDING`, zero runtime permissions on Android 10+;
+  Android 9 and below request `WRITE_EXTERNAL_STORAGE`, declared
+  `maxSdkVersion=28`, because `minSdkVersion` is 24). Unedited saves keep
+  the original bytes untouched.
+- **Customization studio:** Details → Customize — dim/vignette (0–85%),
+  contrast (50–150%) and blur sliders with live preview, framing via the
+  existing pinch/pan crop. Edits are non-destructive: Apply renders them
+  natively (downsampled decode, colour matrix, downscale/upscale blur
+  approximation, radial-gradient vignette); Download with edits saves the
+  same framed, edited render as a new JPEG instead of the original.
+- **Auto-rotation:** Settings → Auto-Rotation (also surfaced on Discover).
+  WorkManager periodic work (1/6/12/24h, home/lock/both) from favourites, a
+  collection, or a live category fetched from the API base URL in
+  `src/config/api.js`, with offline snapshot URLs as fallback, optional
+  Wi-Fi-only/charging constraints, and Rotate Now. WorkManager survives
+  reboot, so no `RECEIVE_BOOT_COMPLETED` permission is declared.
+
 > **Release TODO:** set `PRODUCTION_API_BASE_URL` in `src/config/api.js` to the
 > deployed backend URL before shipping. The committed value is a placeholder
 > (`https://YOUR-WALLSYNC-API.example.com`), not a live service. Development
@@ -44,4 +62,6 @@ local testing only — do not upload a debug-signed build to a store.
 - Favourites/collections/snapshots persist in AsyncStorage on-device.
 - Offline sample catalog is shown only when the live API is unreachable and is
   labelled as mock/unverified.
-- Download tracking is not wired yet (pending backend work).
+- Download tracking is intentionally not wired (reserved backend P0 point 1:
+  SSRF host check / Unsplash decision). `trackProviderDownload` is a no-op
+  stub and must not send `downloadUrl` to the backend until that is decided.

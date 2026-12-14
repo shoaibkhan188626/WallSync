@@ -119,6 +119,8 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    // Phase 7 auto-rotation scheduling (survives reboot; no boot permission).
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

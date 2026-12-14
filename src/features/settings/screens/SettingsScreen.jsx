@@ -2,6 +2,7 @@ import React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Moon, Sun, Smartphone, ShieldCheck } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { AutomationPanel } from '../../automation/components/AutomationPanel';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -61,6 +62,15 @@ export function SettingsScreen() {
           );
         })}
       </View>
+
+      <Divider spacing="xl" />
+
+      <SectionHeader
+        title="Auto-Rotation"
+        subtitle="Scheduled wallpaper changes from favourites, a collection, or a live category"
+      />
+
+      <AutomationPanel />
 
       <Divider spacing="xl" />
 
