@@ -450,10 +450,19 @@ describe('Photographer profile screen', () => {
     expect(texts).toContain('Unsplash creator');
     expect(texts).toContain('All work by Jane Doe');
     const list = renderer.root.findByType(FlatList);
-    expect(list.props.data.map(item => item.id)).toEqual(['p1', 'p2']);
-    expect(list.props.renderItem({ item: list.props.data[0] }).type).toBe(
-      WallpaperCard,
+    // Masonry: FlatList data is segments; flatten column entries.
+    const segmentIds = list.props.data.flatMap(segment =>
+      segment.columns.flatMap(column => column.map(entry => entry.item.id)),
     );
+    expect(segmentIds.sort()).toEqual(['p1', 'p2']);
+    const segmentElement = list.props.renderItem({
+      item: list.props.data[0],
+    });
+    expect(
+      segmentElement.props.children.flatMap(
+        column => column.props.children,
+      ),
+    ).toHaveLength(2);
     expect(
       renderer.root.findAllByProps({ accessibilityLabel: 'Avatar of Jane Doe' })
         .length,
@@ -522,7 +531,14 @@ describe('Photographer profile screen', () => {
     });
     expect(fetchPhotographerWallpapers).toHaveBeenCalledTimes(2);
     expect(
-      renderer.root.findByType(FlatList).props.data.map(item => item.id),
+      renderer.root
+        .findByType(FlatList)
+        .props.data.flatMap(segment =>
+          segment.columns.flatMap(column =>
+            column.map(entry => entry.item.id),
+          ),
+        )
+        .sort(),
     ).toEqual(['p1', 'p2']);
     await ReactTestRenderer.act(async () => renderer.unmount());
   });
@@ -574,9 +590,20 @@ describe('Photographer profile screen', () => {
     expect(fetchPhotographerWallpapers).toHaveBeenLastCalledWith(
       expect.objectContaining({ provider: 'unsplash', id: 'jane-doe', page: 2 }),
     );
-    expect(list.props.data.map(item => item.id)).toEqual(['p1', 'p2', 'p3']);
+    expect(
+      list.props.data
+        .flatMap(segment =>
+          segment.columns.flatMap(column =>
+            column.map(entry => entry.item.id),
+          ),
+        )
+        .sort(),
+    ).toEqual(['p1', 'p2', 'p3']);
 
-    const card = list.props.renderItem({ item: list.props.data[0] });
+    const card = list.props
+      .renderItem({ item: list.props.data[0] })
+      .props.children.flatMap(column => column.props.children)
+      .find(node => node.props.wallpaper.id === 'p1');
     await ReactTestRenderer.act(async () => {
       card.props.onPress(card.props.wallpaper);
     });

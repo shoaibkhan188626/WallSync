@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
-  FlatList,
   Image,
   Linking,
   ActivityIndicator,
@@ -34,7 +33,7 @@ import {
   IconButton,
   ScreenContainer,
   ScrollTopFab,
-  WallpaperCard,
+  MasonryWallpaperGrid,
   WallpaperGridSkeleton,
 } from '../../../components';
 import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
@@ -389,34 +388,24 @@ export function PhotographerScreen({ route, navigation }) {
         </AppText>
       </View>
 
-      <FlatList
+      <MasonryWallpaperGrid
         ref={listRef}
-        data={loading || error ? [] : items}
+        items={loading || error ? [] : items}
         onScroll={handleScroll}
         scrollEventThrottle={16}
-        keyExtractor={item => item.id}
-        numColumns={2}
-        showsVerticalScrollIndicator={false}
         onEndReached={handleEndReached}
         onEndReachedThreshold={0.45}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={renderEmpty()}
         ListFooterComponent={renderFooter()}
-        columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingTop: theme.spacing.md,
           paddingBottom: insets.bottom + theme.spacing.xl,
         }}
-        renderItem={({ item }) => (
-          <WallpaperCard
-            wallpaper={item}
-            isFavorite={isFavorite(item.id)}
-            onToggleFavorite={() => isReady && toggleFavorite(item)}
-            onPress={openDetails}
-            onLongPress={openWallpaperActions}
-            style={styles.gridItem}
-          />
-        )}
+        isFavorite={isFavorite}
+        onToggleFavorite={item => isReady && toggleFavorite(item)}
+        onPress={openDetails}
+        onLongPress={openWallpaperActions}
       />
 
       <ScrollTopFab
@@ -452,13 +441,6 @@ const styles = StyleSheet.create({
   profileText: {
     flex: 1,
     marginLeft: 14,
-  },
-  columnWrapper: {
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  gridItem: {
-    width: '48.2%',
   },
   emptyContent: {
     alignItems: 'center',

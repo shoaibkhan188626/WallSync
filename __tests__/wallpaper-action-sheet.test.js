@@ -371,7 +371,9 @@ describe('photographer grid long-press wiring', () => {
       );
     });
     const list = renderer.root.findByType(FlatList);
-    const card = list.props.renderItem({ item: list.props.data[0] });
+    const card = list.props
+      .renderItem({ item: list.props.data[0] })
+      .props.children.flatMap(column => column.props.children)[0];
     expect(typeof card.props.onLongPress).toBe('function');
     await ReactTestRenderer.act(async () => renderer.unmount());
   });

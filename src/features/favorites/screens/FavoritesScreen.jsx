@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   View,
-  FlatList,
   ScrollView,
   TextInput,
   Pressable,
@@ -32,7 +31,7 @@ import {
   AppText,
   AppButton,
   IconButton,
-  WallpaperCard,
+  MasonryWallpaperGrid,
 } from '../../../components';
 
 export function FavoritesScreen({ navigation }) {
@@ -406,27 +405,17 @@ export function FavoritesScreen({ navigation }) {
 
   return (
     <ScreenContainer>
-      <FlatList
-        data={isReady ? displayedWallpapers : []}
-        keyExtractor={item => item.id}
-        numColumns={2}
-        showsVerticalScrollIndicator={false}
+      <MasonryWallpaperGrid
+        items={isReady ? displayedWallpapers : []}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={isReady ? renderEmpty() : (<GlassCard variant="glass" padding="xl"><AppText variant="caption" align="center">Loading saved wallpapers...</AppText></GlassCard>)}
-        columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
         }}
-        renderItem={({ item }) => (
-          <WallpaperCard
-            wallpaper={item}
-            isFavorite={isFavorite(item.id)}
-            onToggleFavorite={() => isReady && toggleFavorite(item)}
-            onPress={openDetails}
-            onLongPress={openWallpaperActions}
-            style={styles.gridItem}
-          />
-        )}
+        isFavorite={isFavorite}
+        onToggleFavorite={item => isReady && toggleFavorite(item)}
+        onPress={openDetails}
+        onLongPress={openWallpaperActions}
       />
       <Modal
         visible={Boolean(menuCollection)}
@@ -527,13 +516,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     minHeight: 52,
     paddingHorizontal: 4,
-  },
-  columnWrapper: {
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  gridItem: {
-    width: '48.2%',
   },
   center: {
     alignItems: 'center',

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
-  FlatList,
   Pressable,
   RefreshControl,
   ActivityIndicator,
@@ -35,7 +34,7 @@ import {
   IconButton,
   CategoryPillList,
   ToneColorFilter,
-  WallpaperCard,
+  MasonryWallpaperGrid,
   WallpaperGridSkeleton,
   ScrollTopFab,
 } from '../../../components';
@@ -402,12 +401,9 @@ export function DiscoverScreen({ navigation }) {
 
   return (
     <ScreenContainer>
-      <FlatList
+      <MasonryWallpaperGrid
         ref={listRef}
-        data={loadingInitial || switchingFeed ? [] : wallpapers}
-        keyExtractor={item => item.id}
-        numColumns={2}
-        showsVerticalScrollIndicator={false}
+        items={loadingInitial || switchingFeed ? [] : wallpapers}
         onScroll={handleScroll}
         scrollEventThrottle={16}
         onEndReached={handleEndReached}
@@ -447,20 +443,13 @@ export function DiscoverScreen({ navigation }) {
             </GlassCard>
           ) : null
         }
-        columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
         }}
-        renderItem={({ item }) => (
-          <WallpaperCard
-            wallpaper={item}
-            isFavorite={isFavorite(item.id)}
-            onToggleFavorite={() => isReady && toggleFavorite(item)}
-            onPress={openDetails}
-            onLongPress={openWallpaperActions}
-            style={styles.gridItem}
-          />
-        )}
+        isFavorite={isFavorite}
+        onToggleFavorite={item => isReady && toggleFavorite(item)}
+        onPress={openDetails}
+        onLongPress={openWallpaperActions}
       />
 
       <ScrollTopFab visible={showScrollTop} onPress={scrollToTop} />
@@ -491,13 +480,6 @@ const styles = StyleSheet.create({
   badgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-  },
-  columnWrapper: {
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  gridItem: {
-    width: '48.2%',
   },
   footerLoader: {
     paddingVertical: 18,
