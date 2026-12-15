@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
-  FlatList,
   ScrollView,
   Pressable,
   ActivityIndicator,
@@ -29,7 +28,7 @@ import {
   SearchInput,
   CategoryPillList,
   ToneColorFilter,
-  WallpaperCard,
+  MasonryWallpaperGrid,
   WallpaperGridSkeleton,
   ScrollTopFab,
 } from '../../../components';
@@ -330,33 +329,23 @@ export function SearchScreen({ navigation }) {
 
   return (
     <ScreenContainer>
-      <FlatList
+      <MasonryWallpaperGrid
         ref={listRef}
-        data={hasActiveFilter && !loading ? results : []}
+        items={hasActiveFilter && !loading ? results : []}
         onScroll={handleScroll}
         scrollEventThrottle={16}
-        keyExtractor={item => item.id}
-        numColumns={2}
-        showsVerticalScrollIndicator={false}
         onEndReached={handleEndReached}
         onEndReachedThreshold={0.45}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={renderEmpty()}
         ListFooterComponent={renderFooter()}
-        columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={{
           paddingBottom: insets.bottom + 104,
         }}
-        renderItem={({ item }) => (
-          <WallpaperCard
-            wallpaper={item}
-            isFavorite={isFavorite(item.id)}
-            onToggleFavorite={() => isReady && toggleFavorite(item)}
-            onPress={openDetails}
-            onLongPress={openWallpaperActions}
-            style={styles.gridItem}
-          />
-        )}
+        isFavorite={isFavorite}
+        onToggleFavorite={item => isReady && toggleFavorite(item)}
+        onPress={openDetails}
+        onLongPress={openWallpaperActions}
       />
 
       <ScrollTopFab visible={showScrollTop} onPress={scrollToTop} />
@@ -380,13 +369,6 @@ const styles = StyleSheet.create({
     minHeight: 44,
     justifyContent: 'center',
     borderWidth: 1,
-  },
-  columnWrapper: {
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  gridItem: {
-    width: '48.2%',
   },
   emptyContent: {
     alignItems: 'center',

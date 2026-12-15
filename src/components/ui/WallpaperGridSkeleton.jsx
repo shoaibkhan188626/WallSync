@@ -3,6 +3,9 @@ import { View, Animated, StyleSheet } from 'react-native';
 import { useTheme } from '../../hooks/useTheme';
 
 const SKELETON_ITEMS = [0, 1, 2, 3, 4, 5];
+// Staggered aspect ratios mirroring the masonry grid so the
+// loading state does not jump when real cards arrive.
+const SKELETON_ASPECTS = [0.62, 0.78, 0.7, 0.55, 0.84, 0.66];
 
 export function WallpaperGridSkeleton({ count = 6 }) {
   const { theme } = useTheme();
@@ -28,22 +31,35 @@ export function WallpaperGridSkeleton({ count = 6 }) {
   }, [pulseAnim]);
 
   const items = SKELETON_ITEMS.slice(0, count);
+  const columns = [
+    items.filter(key => key % 2 === 0),
+    items.filter(key => key % 2 === 1),
+  ];
 
   return (
     <View style={styles.grid}>
-      {items.map(key => (
-        <Animated.View
-          key={key}
-          style={[
-            styles.card,
-            {
-              backgroundColor: theme.colors.surfaceElevated,
-              borderColor: theme.colors.glassBorder,
-              borderRadius: theme.radius.lg,
-              opacity: pulseAnim,
-            },
-          ]}
-        />
+      {columns.map((column, columnIndex) => (
+        <View
+          key={`skeleton-column-${columnIndex}`}
+          style={[styles.column, columnIndex > 0 && styles.columnGap]}
+        >
+          {column.map(key => (
+            <Animated.View
+              key={key}
+              style={[
+                styles.card,
+                {
+                  aspectRatio:
+                    SKELETON_ASPECTS[key % SKELETON_ASPECTS.length],
+                  backgroundColor: theme.colors.surfaceElevated,
+                  borderColor: theme.colors.glassBorder,
+                  borderRadius: theme.radius.lg,
+                  opacity: pulseAnim,
+                },
+              ]}
+            />
+          ))}
+        </View>
       ))}
     </View>
   );
@@ -52,13 +68,17 @@ export function WallpaperGridSkeleton({ count = 6 }) {
 const styles = StyleSheet.create({
   grid: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    gap: 12,
+    alignItems: 'flex-start',
+  },
+  column: {
+    flex: 1,
+  },
+  columnGap: {
+    marginLeft: 12,
   },
   card: {
-    width: '48.2%',
-    aspectRatio: 0.62,
+    width: '100%',
+    marginBottom: 12,
     borderWidth: 1,
   },
 });
