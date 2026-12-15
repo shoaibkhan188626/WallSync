@@ -23,7 +23,11 @@ import {
 import { resolveEmptyFeedState } from '../../../utils/feedState';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
-import { resolveHasMore } from '../../../utils/pagination';
+import {
+  FEED_MAX_PAGE,
+  FEED_PAGE_SIZE,
+  usePaginatedFeed,
+} from '../../../hooks/usePaginatedFeed';
 import { loadAutomation } from '../../../services/automationService';
 import {
   ScreenContainer,
@@ -41,8 +45,6 @@ import {
 import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
 import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
-
-const PAGE_SIZE = 20;
 
 // Fresh opaque seed per pull-to-refresh; must match the backend seed
 // contract (<=32 chars, [A-Za-z0-9_-]).
@@ -66,17 +68,25 @@ export function DiscoverScreen({ navigation }) {
   // (param omitted), otherwise one provider id. Persists across
   // category switches, refresh and load-more like tone/colour.
   const [selectedProvider, setSelectedProvider] = useState('all');
-  const [wallpapers, setWallpapers] = useState([]);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
+  // Shared feed state machine; Discover drives its own
+  // initial/switching/refreshing flags around it (manageLoading
+  // off) and drops stale responses by category/filter identity.
+  const feed = usePaginatedFeed({ initialHasMore: true });
+  const {
+    items: wallpapers,
+    page,
+    hasMore,
+    setHasMore,
+    loadingMore,
+    setLoadingMore,
+    isOfflineFallback,
+    fetchFailed,
+    warning,
+  } = feed;
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [switchingFeed, setSwitchingFeed] = useState(false);
   const hasLoadedRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [isOfflineFallback, setIsOfflineFallback] = useState(false);
-  const [fetchFailed, setFetchFailed] = useState(false);
-  const [warning, setWarning] = useState(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [automation, setAutomation] = useState(null);
 
@@ -118,45 +128,31 @@ export function DiscoverScreen({ navigation }) {
       targetPage,
       replace = false,
     }) => {
-      const result = await fetchDiscoverWallpapers({
-        category: targetCategory,
-        tone: targetTone,
-        color: targetColor,
-        provider: targetProvider,
-        page: targetPage,
-        pageSize: PAGE_SIZE,
-        seed: feedSeedRef.current,
+      await feed.loadPage({
+        targetPage,
+        replace,
+        manageLoading: false,
+        fetchPage: () =>
+          fetchDiscoverWallpapers({
+            category: targetCategory,
+            tone: targetTone,
+            color: targetColor,
+            provider: targetProvider,
+            page: targetPage,
+            pageSize: FEED_PAGE_SIZE,
+            seed: feedSeedRef.current,
+          }),
+        // Drop stale responses: category or filters moved on mid-flight.
+        isStale: () =>
+          activeCategoryRef.current !== targetCategory ||
+          activeFiltersRef.current.tone !== targetTone ||
+          activeFiltersRef.current.color !== targetColor ||
+          activeFiltersRef.current.provider !== targetProvider,
       });
-
-      // Drop stale responses: category or filters moved on mid-flight.
-      if (
-        activeCategoryRef.current !== targetCategory ||
-        activeFiltersRef.current.tone !== targetTone ||
-        activeFiltersRef.current.color !== targetColor ||
-        activeFiltersRef.current.provider !== targetProvider
-      ) {
-        return;
-      }
-
-      setIsOfflineFallback(Boolean(result.isOfflineFallback));
-      setFetchFailed(Boolean(result.fetchFailed));
-      setWarning(result.warning || null);
-
-      setWallpapers(prev => {
-        if (replace) {
-          return result.items;
-        }
-        const existingIds = new Set(prev.map(item => item.id));
-        const uniqueNext = result.items.filter(
-          item => !existingIds.has(item.id),
-        );
-        return [...prev, ...uniqueNext];
-      });
-
-      setHasMore(resolveHasMore({ meta: result.meta, items: result.items, pageSize: PAGE_SIZE, isOfflineFallback: result.isOfflineFallback , page: targetPage }));
-      setPage(targetPage);
     },
-    [],
+    // feed.loadPage is stable; feed object identity is not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [feed.loadPage],
   );
 
   // Category or tone/colour change: back to page 1, replace the
@@ -204,7 +200,14 @@ export function DiscoverScreen({ navigation }) {
     return () => {
       isCancelled = true;
     };
-  }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
+  }, [
+    selectedCategory,
+    selectedTone,
+    selectedColor,
+    selectedProvider,
+    loadFeed,
+    setHasMore,
+  ]);
 
   const handleRefresh = useCallback(async () => {
     feedSeedRef.current = generateFeedSeed();
@@ -235,7 +238,7 @@ export function DiscoverScreen({ navigation }) {
   }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
 
   const handleEndReached = useCallback(async () => {
-    if (loadingInitial || loadingMore || refreshing || !hasMore || page >= 100) {
+    if (loadingInitial || loadingMore || refreshing || !hasMore || page >= FEED_MAX_PAGE) {
       return;
     }
     setLoadingMore(true);
@@ -259,6 +262,7 @@ export function DiscoverScreen({ navigation }) {
     selectedProvider,
     page,
     loadFeed,
+    setLoadingMore,
   ]);
 
   const handleScroll = event => {

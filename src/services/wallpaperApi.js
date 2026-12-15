@@ -51,6 +51,73 @@ function errorResult({ error, page, fallbackItems }) {
   };
 }
 
+/**
+ * Shared filter-param builder for discover/search/photographer.
+ * Absent = unfiltered in the backend contract: provider 'all',
+ * tone 'all', no colour and no seed are omitted, never sent as
+ * sentinel values. Param order matches the previous hand-built
+ * URLSearchParams in each fetcher.
+ */
+function buildFilterParams({
+  query,
+  category,
+  provider = 'all',
+  tone = 'all',
+  color = null,
+  seed = null,
+  page,
+  pageSize,
+}) {
+  const params = new URLSearchParams();
+  if (query !== undefined) {
+    params.set('q', query);
+  }
+  if (category !== undefined) {
+    params.set('category', category);
+  }
+  params.set('page', String(page));
+  params.set('pageSize', String(pageSize));
+  if (provider !== 'all') {
+    params.set('provider', provider);
+  }
+  // Seeded only on pull-to-refresh (and its pagination): the backend
+  // offsets provider pages + shuffles deterministically per seed.
+  if (seed) {
+    params.set('seed', seed);
+  }
+  if (tone !== 'all') {
+    params.set('tone', tone);
+  }
+  if (color) {
+    params.set('color', color);
+  }
+  return params;
+}
+
+/**
+ * Shared discover/search fetch: 429 cooldown, success shape and
+ * errorResult fallback. fallbackItems is a thunk so the mock
+ * catalog is only filtered on the error path, as before.
+ */
+async function fetchFeed({ path, params, timeoutMs, page, fallbackItems }) {
+  try {
+    const blocked = cooldownError();
+    if (blocked) throw blocked;
+    const response = await apiRequest(`${path}?${params.toString()}`, {
+      timeoutMs,
+    });
+    // Legitimate empty results stay empty; fallback is error-only.
+    return {
+      items: response.data || [],
+      meta: response.meta || {},
+      fetchFailed: false,
+      isOfflineFallback: false,
+    };
+  } catch (error) {
+    return errorResult({ error, page, fallbackItems: fallbackItems() });
+  }
+}
+
 function filterMockCatalog({ category = 'all', provider = 'all', query = '' }) {
   const normalizedQuery = query.trim().toLowerCase();
 
@@ -94,66 +161,34 @@ export async function fetchDiscoverWallpapers({
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
   seed = normalizeSeed(seed);
-  try {
-    const blocked = cooldownError();
-    if (blocked) throw blocked;
-    const params = new URLSearchParams({
+  return fetchFeed({
+    path: '/v1/discover',
+    params: buildFilterParams({
       category,
-      page: String(page),
-      pageSize: String(pageSize),
-    });
-    // Provider omitted for All Sources (absent = every provider in
-    // the backend contract), same pattern as tone/colour below.
-    if (provider !== 'all') {
-      params.set('provider', provider);
-    }
-    // Seeded only on pull-to-refresh (and its pagination): the backend
-    // offsets provider pages + shuffles deterministically per seed.
-    if (seed) {
-      params.set('seed', seed);
-    }
-    // Tone/colour are omitted when unfiltered (absent = unfiltered
-    // in the backend contract); invalid values never reach here.
-    if (tone !== 'all') {
-      params.set('tone', tone);
-    }
-    if (color) {
-      params.set('color', color);
-    }
-
-    const response = await apiRequest(`/v1/discover?${params.toString()}`, {
-      timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
-    });
-    const liveItems = response.data || [];
-
-    // Legitimate empty results stay empty; fallback is error-only.
-
-    return {
-      items: liveItems,
-      meta: response.meta || {},
-      fetchFailed: false,
-      isOfflineFallback: false,
-    };
-  } catch (error) {
-    return errorResult({
-      error,
+      provider,
+      tone,
+      color,
+      seed,
       page,
-      // Offline refresh should still visibly change the feed. With a
-      // tone/colour filter active there is no honest mock fallback
-      // (samples are not tone/colour classified), so stay empty and
-      // let the warning banner explain instead of showing unfiltered
-      // samples as if they matched. Same for a provider filter:
-      // offline samples are relabelled source.provider='mock'
-      // (mockWallpapers asOfflineSample) precisely because their
-      // origin is unverified, so none of them can honestly be
-      // shown as a selected provider's results. Stay empty; the
-      // fetch-failed empty state explains and offers retry.
-      fallbackItems:
-        page === 1 && tone === 'all' && !color && provider === 'all'
-          ? seededShuffle(filterMockCatalog({ category, provider }), seed)
-          : [],
-    });
-  }
+      pageSize,
+    }),
+    timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
+    page,
+    // Offline refresh should still visibly change the feed. With a
+    // tone/colour filter active there is no honest mock fallback
+    // (samples are not tone/colour classified), so stay empty and
+    // let the warning banner explain instead of showing unfiltered
+    // samples as if they matched. Same for a provider filter:
+    // offline samples are relabelled source.provider='mock'
+    // (mockWallpapers asOfflineSample) precisely because their
+    // origin is unverified, so none of them can honestly be
+    // shown as a selected provider's results. Stay empty; the
+    // fetch-failed empty state explains and offers retry.
+    fallbackItems: () =>
+      page === 1 && tone === 'all' && !color && provider === 'all'
+        ? seededShuffle(filterMockCatalog({ category, provider }), seed)
+        : [],
+  });
 }
 
 export async function searchRemoteWallpapers({
@@ -172,51 +207,27 @@ export async function searchRemoteWallpapers({
   color = normalizeColor(color);
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
-  try {
-    const blocked = cooldownError();
-    if (blocked) throw blocked;
-    const params = new URLSearchParams({
-      q: query,
+  return fetchFeed({
+    path: '/v1/search',
+    params: buildFilterParams({
+      query,
       category,
-      page: String(page),
-      pageSize: String(pageSize),
-    });
-    if (provider !== 'all') {
-      params.set('provider', provider);
-    }
-    if (tone !== 'all') {
-      params.set('tone', tone);
-    }
-    if (color) {
-      params.set('color', color);
-    }
-
-    const response = await apiRequest(`/v1/search?${params.toString()}`, {
-      timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
-    });
-    const liveItems = response.data || [];
-
-    // Legitimate empty results stay empty; fallback is error-only.
-
-    return {
-      items: liveItems,
-      meta: response.meta || {},
-      fetchFailed: false,
-      isOfflineFallback: false,
-    };
-  } catch (error) {
-    return errorResult({
-      error,
+      provider,
+      tone,
+      color,
       page,
-      // Same honesty rule as discover: no unfiltered mock samples
-      // presented as tone/colour matches, and samples relabelled
-      // provider='mock' are never shown as a provider's results.
-      fallbackItems:
-        page === 1 && tone === 'all' && !color && provider === 'all'
-          ? filterMockCatalog({ category, provider, query })
-          : [],
-    });
-  }
+      pageSize,
+    }),
+    timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
+    page,
+    // Same honesty rule as discover: no unfiltered mock samples
+    // presented as tone/colour matches, and samples relabelled
+    // provider='mock' are never shown as a provider's results.
+    fallbackItems: () =>
+      page === 1 && tone === 'all' && !color && provider === 'all'
+        ? filterMockCatalog({ category, provider, query })
+        : [],
+  });
 }
 
 /**
@@ -256,10 +267,7 @@ export async function fetchPhotographerWallpapers({
     }
     const blocked = cooldownError();
     if (blocked) throw blocked;
-    const params = new URLSearchParams({
-      page: String(page),
-      pageSize: String(pageSize),
-    });
+    const params = buildFilterParams({ page, pageSize });
     const response = await apiRequest(
       `/v1/photographers/${encodeURIComponent(providerSegment)}/${encodeURIComponent(idSegment)}/wallpapers?${params.toString()}`,
       // Single-provider creator listing = filtered-request budget.

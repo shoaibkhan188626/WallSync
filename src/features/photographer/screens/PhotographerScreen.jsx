@@ -17,6 +17,11 @@ import {
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { fetchPhotographerWallpapers } from '../../../services/wallpaperApi';
+import {
+  FEED_MAX_PAGE,
+  FEED_PAGE_SIZE,
+  usePaginatedFeed,
+} from '../../../hooks/usePaginatedFeed';
 import { providerLabel } from '../../../utils/attribution';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { IMAGE_HEADERS } from '../../../utils/constants';
@@ -40,8 +45,6 @@ import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
 import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
 
-const PAGE_SIZE = 20;
-
 /**
  * Photographer profile: one creator on ONE provider (the same name
  * elsewhere is a different profile, so the provider is labelled in
@@ -57,17 +60,10 @@ export function PhotographerScreen({ route, navigation }) {
 
   const seed = normalizePhotographerInfo(route?.params?.photographer);
   const [photographer, setPhotographer] = useState(seed);
-  const [items, setItems] = useState([]);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
   const [partial, setPartial] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
   const [loadMoreError, setLoadMoreError] = useState(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
-
-  const requestSeqRef = useRef(0);
   const listRef = useRef(null);
   const provider = seed?.provider;
   const photographerId = seed?.id;
@@ -76,74 +72,73 @@ export function PhotographerScreen({ route, navigation }) {
   const isUnsupported = support === PHOTOGRAPHER_SUPPORT.UNSUPPORTED;
   const providerName = providerLabel(provider) || provider || 'Provider';
 
+  // Creator feed on the shared state machine; photographer/partial/
+  // error surface stays local via onStart/onResult. Fetch-failed
+  // results skip the default update so a failed load-more keeps
+  // the loaded grid (footer retry) exactly as before.
+  const feed = usePaginatedFeed({
+    initialLoading: true,
+    pageFor: (result, targetPage) => result.page || targetPage,
+    resolveHasMoreFor: result => Boolean(result.hasMore),
+    onStart: ({ replace }) => {
+      if (replace) {
+        setError(null);
+      } else {
+        setLoadMoreError(null);
+      }
+    },
+    onResult: (result, { replace }) => {
+      if (result.photographer) {
+        setPhotographer(result.photographer);
+      }
+      if (result.fetchFailed) {
+        if (replace) {
+          feed.clear();
+          setError(result.warning || 'Could not load this creator.');
+        } else {
+          setLoadMoreError(
+            result.warning || 'Could not load more wallpapers.',
+          );
+        }
+        return false;
+      }
+      setPartial(Boolean(result.partial));
+      return true;
+    },
+  });
+  const { items, page, hasMore, loading, loadingMore } = feed;
+
   const loadPage = useCallback(
     async (targetPage, replace) => {
       if (!provider || !photographerId) {
-        setLoading(false);
+        feed.setLoading(false);
         setError('This creator profile is unavailable.');
         return;
       }
       // Known-unsupported: the endpoint would only confirm empty
       // items, so show the state (and external link) immediately.
       if (replace && seedSupport === PHOTOGRAPHER_SUPPORT.UNSUPPORTED) {
-        setItems([]);
-        setHasMore(false);
-        setLoading(false);
+        feed.clear();
+        feed.setLoading(false);
         return;
       }
-      const seq = ++requestSeqRef.current;
-      if (replace) {
-        setLoading(true);
-        setError(null);
-      } else {
-        setLoadingMore(true);
-        setLoadMoreError(null);
-      }
-      const response = await fetchPhotographerWallpapers({
-        provider,
-        id: photographerId,
-        page: targetPage,
-        pageSize: PAGE_SIZE,
-        photographer: seed,
+      await feed.loadPage({
+        targetPage,
+        replace,
+        fetchPage: () =>
+          fetchPhotographerWallpapers({
+            provider,
+            id: photographerId,
+            page: targetPage,
+            pageSize: FEED_PAGE_SIZE,
+            photographer: seed,
+          }),
       });
-      if (seq !== requestSeqRef.current) {
-        return;
-      }
-      if (response.photographer) {
-        setPhotographer(response.photographer);
-      }
-      if (response.fetchFailed) {
-        if (replace) {
-          setItems([]);
-          setHasMore(false);
-          setError(response.warning || 'Could not load this creator.');
-        } else {
-          // Keep the loaded grid; the footer offers the retry.
-          setLoadMoreError(
-            response.warning || 'Could not load more wallpapers.',
-          );
-        }
-      } else {
-        setItems(prev => {
-          if (replace) {
-            return response.items;
-          }
-          const existingIds = new Set(prev.map(item => item.id));
-          return [
-            ...prev,
-            ...response.items.filter(item => !existingIds.has(item.id)),
-          ];
-        });
-        setPage(response.page || targetPage);
-        setHasMore(Boolean(response.hasMore));
-        setPartial(Boolean(response.partial));
-      }
-      setLoading(false);
-      setLoadingMore(false);
     },
-    // seed is route-param identity for this screen instance.
+    // seed is route-param identity for this screen instance;
+    // feed.loadPage/clear/setLoading are stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, photographerId, seedSupport],
+    [provider, photographerId, seedSupport, feed.loadPage],
   );
 
   useEffect(() => {
@@ -151,7 +146,7 @@ export function PhotographerScreen({ route, navigation }) {
   }, [loadPage]);
 
   const handleEndReached = () => {
-    if (loading || loadingMore || loadMoreError || !hasMore || page >= 100) {
+    if (loading || loadingMore || loadMoreError || !hasMore || page >= FEED_MAX_PAGE) {
       return;
     }
     loadPage(page + 1, false);

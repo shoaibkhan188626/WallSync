@@ -18,7 +18,11 @@ import {
 import { resolveEmptyFeedState } from '../../../utils/feedState';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { searchRemoteWallpapers } from '../../../services/wallpaperApi';
-import { resolveHasMore } from '../../../utils/pagination';
+import {
+  FEED_MAX_PAGE,
+  FEED_PAGE_SIZE,
+  usePaginatedFeed,
+} from '../../../hooks/usePaginatedFeed';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -36,8 +40,6 @@ import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
 import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
 
-const PAGE_SIZE = 20;
-
 export function SearchScreen({ navigation }) {
   const { theme } = useTheme();
   const { isFavorite, toggleFavorite, isReady } = useFavorites();
@@ -50,16 +52,18 @@ export function SearchScreen({ navigation }) {
   const [selectedTone, setSelectedTone] = useState('all');
   const [selectedColor, setSelectedColor] = useState(null);
 
-  const [results, setResults] = useState([]);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [isOfflineFallback, setIsOfflineFallback] = useState(false);
-  const [fetchFailed, setFetchFailed] = useState(false);
-  const [warning, setWarning] = useState(null);
-
-  const requestSeqRef = useRef(0);
+  const feed = usePaginatedFeed();
+  const {
+    items: results,
+    page,
+    hasMore,
+    loading,
+    loadingMore,
+    isOfflineFallback,
+    fetchFailed,
+    warning,
+  } = feed;
+  const { loadPage: feedLoadPage, clear: feedClear } = feed;
   const listRef = useRef(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
 
@@ -81,50 +85,23 @@ export function SearchScreen({ navigation }) {
   const runSearch = useCallback(
     async ({ targetPage = 1, replace = true } = {}) => {
       if (!hasActiveFilter) {
-        setResults([]);
-        setHasMore(false);
+        feedClear();
         return;
       }
-
-      const seq = ++requestSeqRef.current;
-      if (replace) {
-        setLoading(true);
-      } else {
-        setLoadingMore(true);
-      }
-
-      const response = await searchRemoteWallpapers({
-        query: debouncedQuery,
-        category: selectedCategory,
-        provider: selectedProvider,
-        tone: selectedTone,
-        color: selectedColor,
-        page: targetPage,
-        pageSize: PAGE_SIZE,
+      await feedLoadPage({
+        targetPage,
+        replace,
+        fetchPage: () =>
+          searchRemoteWallpapers({
+            query: debouncedQuery,
+            category: selectedCategory,
+            provider: selectedProvider,
+            tone: selectedTone,
+            color: selectedColor,
+            page: targetPage,
+            pageSize: FEED_PAGE_SIZE,
+          }),
       });
-
-      if (seq !== requestSeqRef.current) {
-        return;
-      }
-
-      setResults(prev => {
-        if (replace) {
-          return response.items;
-        }
-        const existingIds = new Set(prev.map(item => item.id));
-        const uniqueNext = response.items.filter(
-          item => !existingIds.has(item.id),
-        );
-        return [...prev, ...uniqueNext];
-      });
-
-      setIsOfflineFallback(Boolean(response.isOfflineFallback));
-      setFetchFailed(Boolean(response.fetchFailed));
-      setWarning(response.warning || null);
-      setPage(targetPage);
-      setHasMore(resolveHasMore({ meta: response.meta, items: response.items, pageSize: PAGE_SIZE, isOfflineFallback: response.isOfflineFallback , page: targetPage }));
-      setLoading(false);
-      setLoadingMore(false);
     },
     [
       hasActiveFilter,
@@ -133,6 +110,8 @@ export function SearchScreen({ navigation }) {
       selectedProvider,
       selectedTone,
       selectedColor,
+      feedLoadPage,
+      feedClear,
     ],
   );
 
@@ -141,7 +120,7 @@ export function SearchScreen({ navigation }) {
   }, [runSearch]);
 
   const handleEndReached = () => {
-    if (loading || loadingMore || !hasMore || page >= 100) {
+    if (loading || loadingMore || !hasMore || page >= FEED_MAX_PAGE) {
       return;
     }
     runSearch({ targetPage: page + 1, replace: false });
