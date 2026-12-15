@@ -75,6 +75,14 @@ import { buildWallpaperInfo } from '../../../utils/wallpaperInfo';
 import { formatBytes } from '../../../utils/vault';
 import { buildAttribution } from '../../../utils/attribution';
 import { photographerFromWallpaper } from '../../../utils/photographer';
+import {
+  DOUBLE_TAP_WINDOW_MS,
+  buildDetailsListContext,
+  normalizeDetailsListContext,
+  resolveDetailsSwipe,
+  resolveNeighbourIndex,
+  resolveTap,
+} from '../../../utils/detailsSwipe';
 import { PhotographerLink } from '../../photographer/components/PhotographerLink';
 import { shareWallpaper } from '../../../services/shareService';
 import {
@@ -120,7 +128,13 @@ function getTouchDistance(touches) {
 }
 
 export function WallpaperDetailsScreen({ route, navigation }) {
-  const { wallpaper } = route.params;
+  // Swipe next/previous swaps the wallpaper in place; route params
+  // only seed the first one (plus the loaded-list context the user
+  // came from, when the entry point supplied it).
+  const [wallpaper, setWallpaper] = useState(route.params.wallpaper);
+  const [listContext, setListContext] = useState(() =>
+    normalizeDetailsListContext(route.params?.listContext, route.params.wallpaper),
+  );
   const { theme, isDark } = useTheme();
   const { isFavorite, toggleFavorite, isReady, favoriteIds, collections } =
     useFavorites();
@@ -156,6 +170,13 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [showZoomHint, setShowZoomHint] = useState(false);
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const toastTimerRef = useRef(null);
+  const tapTimerRef = useRef(null);
+  // Latest tap/swipe handlers for the once-created PanResponder:
+  // its closures would otherwise freeze the first wallpaper/index.
+  const gestureHandlersRef = useRef({});
+  const contentFadeAnim = useRef(new Animated.Value(1)).current;
+  const heartScaleAnim = useRef(new Animated.Value(0.6)).current;
+  const heartOpacityAnim = useRef(new Animated.Value(0)).current;
 
   const hudOpacity = useRef(new Animated.Value(1)).current;
   const scaleAnim = useRef(new Animated.Value(1)).current;
@@ -226,6 +247,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
+      if (tapTimerRef.current) {
+        clearTimeout(tapTimerRef.current);
+      }
     };
   }, []);
 
@@ -271,24 +295,184 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     });
   };
 
+  const triggerHeartBurst = () => {
+    heartScaleAnim.setValue(0.6);
+    heartOpacityAnim.setValue(1);
+    Animated.parallel([
+      Animated.spring(heartScaleAnim, {
+        toValue: 1.15,
+        friction: 5,
+        tension: 140,
+        useNativeDriver: true,
+      }),
+      Animated.timing(heartOpacityAnim, {
+        toValue: 0,
+        duration: 650,
+        delay: 180,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
+  const handleDoubleTapFavourite = () => {
+    if (!isReady) {
+      return;
+    }
+    const wasLiked = isFavorite(wallpaper.id);
+    toggleFavorite(wallpaper);
+    triggerHeartBurst();
+    // Same copy as the long-press action sheet.
+    showStatus(
+      wasLiked ? 'Removed from favourites.' : 'Added to favourites.',
+      'success',
+    );
+  };
+
+  // Per-wallpaper state reset on swipe swap: HD layers, edits,
+  // preview mode and every sheet start clean for the new wallpaper.
+  const resetForWallpaper = nextWallpaper => {
+    setWallpaper(nextWallpaper);
+    setFullLoaded(false);
+    setFullFailed(false);
+    setPreviewLoaded(false);
+    setPreviewFailed(false);
+    setEdits(DEFAULT_EDITS);
+    setPreviewMode('off');
+    setInfoVisible(false);
+    setAttributionVisible(false);
+    setApplySheetVisible(false);
+    setStudioVisible(false);
+    setPickerVisible(false);
+    setHudVisible(true);
+    hudOpacity.setValue(1);
+    const g = gestureStateRef.current;
+    g.scale = 1;
+    g.baseScale = 1;
+    g.offsetX = 0;
+    g.offsetY = 0;
+    g.lastTapTime = 0;
+    setIsZoomed(false);
+    scaleAnim.setValue(1);
+    translateYAnim.setValue(0);
+  };
+
+  const bounceCanvas = direction => {
+    Animated.sequence([
+      Animated.timing(translateXAnim, {
+        toValue: direction === 'next' ? -28 : 28,
+        duration: 110,
+        useNativeDriver: true,
+      }),
+      Animated.spring(translateXAnim, {
+        toValue: 0,
+        friction: 6,
+        tension: 140,
+        useNativeDriver: true,
+      }),
+    ]).start();
+    translateYAnim.setValue(0);
+  };
+
+  const goToNeighbour = direction => {
+    // Never swap mid-apply/download/share: the in-flight result
+    // and its status belong to the wallpaper on screen.
+    if (applying || downloading || sharing) {
+      return;
+    }
+    if (!listContext || listContext.items.length < 2) {
+      bounceCanvas(direction);
+      showStatus('Open from a list to swipe between wallpapers.');
+      return;
+    }
+    const result = resolveNeighbourIndex(
+      listContext.index,
+      direction,
+      listContext.items.length,
+    );
+    if (!result.moved) {
+      // Honest end of the loaded list; no wrap-around, and Details
+      // does not paginate the source feed behind the user's back.
+      bounceCanvas(direction);
+      showStatus(
+        direction === 'next'
+          ? 'Last wallpaper in this list.'
+          : 'First wallpaper in this list.',
+      );
+      return;
+    }
+    const nextWallpaper = listContext.items[result.index];
+    setListContext({ ...listContext, index: result.index });
+    resetForWallpaper(nextWallpaper);
+    // Incoming slide/fade from the swipe direction.
+    translateXAnim.setValue(direction === 'next' ? 56 : -56);
+    contentFadeAnim.setValue(0.35);
+    Animated.parallel([
+      Animated.spring(translateXAnim, {
+        toValue: 0,
+        friction: 8,
+        tension: 140,
+        useNativeDriver: true,
+      }),
+      Animated.timing(contentFadeAnim, {
+        toValue: 1,
+        duration: 220,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
+  const handleSwipe = action => {
+    if (action === 'close') {
+      if (applying || downloading || sharing) {
+        return;
+      }
+      navigation.goBack();
+      return;
+    }
+    goToNeighbour(action);
+  };
+
   const handleTap = () => {
     const now = Date.now();
     const g = gestureStateRef.current;
-    const isDoubleTap = now - g.lastTapTime < 260;
-    g.lastTapTime = now;
+    const action = resolveTap({
+      now,
+      lastTapAt: g.lastTapTime,
+      scale: g.scale,
+    });
 
-    if (isDoubleTap) {
-      dismissZoomHint();
-      if (g.scale > 1.05) {
-        animateToTransform(1, 0, 0);
-      } else {
-        animateToTransform(2.4, 0, 0);
+    if (action === 'single') {
+      g.lastTapTime = now;
+      if (tapTimerRef.current) {
+        clearTimeout(tapTimerRef.current);
       }
+      // Delay the HUD toggle by the double-tap window so a second
+      // tap can cancel it instead of toggling then favouriting.
+      tapTimerRef.current = setTimeout(() => {
+        g.lastTapTime = 0;
+        toggleHud();
+      }, DOUBLE_TAP_WINDOW_MS);
       return;
     }
 
-    toggleHud();
+    if (tapTimerRef.current) {
+      clearTimeout(tapTimerRef.current);
+      tapTimerRef.current = null;
+    }
+    g.lastTapTime = 0;
+    dismissZoomHint();
+    if (action === 'double-reset-zoom') {
+      animateToTransform(1, 0, 0);
+    } else {
+      handleDoubleTapFavourite();
+    }
   };
+
+  // Refresh the ref after every render so the PanResponder always
+  // acts on the current wallpaper/index/favourite state.
+  useEffect(() => {
+    gestureHandlersRef.current = { handleTap, handleSwipe };
+  });
 
   const panResponder = useRef(
     PanResponder.create({
@@ -353,10 +537,26 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
           translateXAnim.setValue(g.offsetX);
           translateYAnim.setValue(g.offsetY);
+        } else if (!g.isPinching && g.scale <= 1.02) {
+          // Unzoomed drag-follow, damped: horizontal for
+          // next/previous, downward for close. Touches starting on
+          // the bottom sheet or similar rail never reach this
+          // canvas responder, so their scrolling cannot trigger a
+          // wallpaper swipe; dominance thresholds on release do
+          // the rest.
+          const horizontalDominant = Math.abs(gesture.dx) >= Math.abs(gesture.dy);
+          translateXAnim.setValue(
+            horizontalDominant ? clampOffset(gesture.dx * 0.35, 72) : 0,
+          );
+          translateYAnim.setValue(
+            !horizontalDominant && gesture.dy > 0
+              ? clampOffset(gesture.dy * 0.35, 72)
+              : 0,
+          );
         }
       },
 
-      onPanResponderRelease: () => {
+      onPanResponderRelease: (_, gesture) => {
         const g = gestureStateRef.current;
         const wasPinching = g.isPinching;
         g.isPinching = false;
@@ -382,7 +582,37 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         }
 
         if (!g.moved && !wasPinching) {
-          handleTap();
+          gestureHandlersRef.current.handleTap?.();
+          return;
+        }
+
+        if (!wasPinching && g.scale <= 1.02) {
+          const action = resolveDetailsSwipe({
+            dx: gesture.dx,
+            dy: gesture.dy,
+            vx: gesture.vx,
+            vy: gesture.vy,
+            scale: g.scale,
+          });
+          if (action !== 'none') {
+            gestureHandlersRef.current.handleSwipe?.(action);
+            return;
+          }
+          // Sub-threshold drag: spring the canvas back.
+          Animated.parallel([
+            Animated.spring(translateXAnim, {
+              toValue: 0,
+              friction: 7,
+              tension: 140,
+              useNativeDriver: true,
+            }),
+            Animated.spring(translateYAnim, {
+              toValue: 0,
+              friction: 7,
+              tension: 140,
+              useNativeDriver: true,
+            }),
+          ]).start();
         }
       },
     }),
@@ -546,6 +776,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         style={[
           imageDimensions,
           {
+            opacity: contentFadeAnim,
             transform: [
               { translateX: translateXAnim },
               { translateY: translateYAnim },
@@ -604,6 +835,26 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             style={[imageDimensions, { opacity: fullLoaded ? 1 : 0 }]}
           />
         )}
+      </Animated.View>
+
+      {/* Double-tap favourite burst. Always mounted, opacity-driven,
+          never blocks touches. Filled when the toggle added the
+          favourite, outline when it removed it. */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.heartBurst,
+          {
+            opacity: heartOpacityAnim,
+            transform: [{ scale: heartScaleAnim }],
+          },
+        ]}
+      >
+        <Heart
+          size={84}
+          color={liked ? theme.colors.danger : '#F4F5F8'}
+          fill={liked ? theme.colors.danger : 'transparent'}
+        />
       </Animated.View>
 
       {/* Customization preview overlays (Phase 5). Dim and vignette match
@@ -738,6 +989,37 @@ export function WallpaperDetailsScreen({ route, navigation }) {
             </AppText>
           </View>
 
+          {listContext && listContext.items.length > 1 && (
+            <View
+              accessible
+              accessibilityRole="adjustable"
+              accessibilityLabel={`Wallpaper ${listContext.index + 1} of ${
+                listContext.items.length
+              }. Swipe left for next, right for previous, down to close.`}
+              accessibilityValue={{
+                min: 1,
+                max: listContext.items.length,
+                now: listContext.index + 1,
+              }}
+              accessibilityActions={[
+                { name: 'increment', label: 'Next wallpaper' },
+                { name: 'decrement', label: 'Previous wallpaper' },
+              ]}
+              onAccessibilityAction={event =>
+                goToNeighbour(
+                  event.nativeEvent.actionName === 'increment'
+                    ? 'next'
+                    : 'previous',
+                )
+              }
+              style={styles.hdPill}
+            >
+              <AppText variant="label" color="#F4F5F8" style={styles.positionPillText}>
+                {`${listContext.index + 1} / ${listContext.items.length}`}
+              </AppText>
+            </View>
+          )}
+
           {isZoomed && (
             <IconButton
               icon={<RotateCcw size={18} color="#F4F5F8" />}
@@ -850,7 +1132,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         >
           <ZoomIn size={16} color="#F4F5F8" />
           <AppText variant="caption" color="#F4F5F8" style={{ marginLeft: 8, flex: 1 }}>
-            Pinch or double-tap to zoom
+            Pinch to zoom · Double-tap to favourite · Swipe for next
           </AppText>
           <Pressable
             onPress={resetZoom}
@@ -1034,8 +1316,11 @@ export function WallpaperDetailsScreen({ route, navigation }) {
                 here. */}
             <SimilarWallpapersRail
               wallpaper={wallpaper}
-              onPress={item =>
-                navigation.push('WallpaperDetails', { wallpaper: item })
+              onPress={(item, items) =>
+                navigation.push('WallpaperDetails', {
+                  wallpaper: item,
+                  listContext: buildDetailsListContext(items, item, 'similar'),
+                })
               }
               isFavorite={isFavorite}
               onToggleFavorite={item => isReady && toggleFavorite(item)}
@@ -1552,6 +1837,15 @@ const styles = StyleSheet.create({
   },
   infoScroll: {
     maxHeight: 520,
+  },
+  positionPillText: {
+    fontSize: 12,
+  },
+  heartBurst: {
+    position: 'absolute',
+    top: '38%',
+    alignSelf: 'center',
+    zIndex: 20,
   },
   infoRow: {
     flexDirection: 'row',

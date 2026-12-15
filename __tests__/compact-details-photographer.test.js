@@ -582,6 +582,15 @@ describe('Photographer profile screen', () => {
     });
     expect(navigation.push).toHaveBeenCalledWith('WallpaperDetails', {
       wallpaper: expect.objectContaining({ id: 'p1' }),
+      // Swipe neighbours: the loaded profile list travels with it.
+      listContext: expect.objectContaining({
+        index: 0,
+        source: 'photographer',
+        items: expect.arrayContaining([
+          expect.objectContaining({ id: 'p1' }),
+          expect.objectContaining({ id: 'p3' }),
+        ]),
+      }),
     });
     await ReactTestRenderer.act(async () => renderer.unmount());
   });

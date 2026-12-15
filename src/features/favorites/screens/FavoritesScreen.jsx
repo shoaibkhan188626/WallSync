@@ -21,6 +21,7 @@ import {
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
+import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
 import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
 import {
@@ -121,7 +122,14 @@ export function FavoritesScreen({ navigation }) {
     useWallpaperActions(navigation);
 
   const openDetails = wallpaper => {
-    navigation.navigate('WallpaperDetails', { wallpaper });
+    navigation.navigate('WallpaperDetails', {
+      wallpaper,
+      listContext: buildDetailsListContext(
+        displayedWallpapers,
+        wallpaper,
+        selectedCollectionId === 'favorites' ? 'favourites' : 'collection',
+      ),
+    });
   };
 
   const renderHeader = () => (

@@ -22,6 +22,7 @@ import {
   WALLPAPER_PROVIDERS,
 } from '../../../utils/constants';
 import { resolveEmptyFeedState } from '../../../utils/feedState';
+import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import { resolveHasMore } from '../../../utils/pagination';
 import { loadAutomation } from '../../../services/automationService';
@@ -279,7 +280,12 @@ export function DiscoverScreen({ navigation }) {
     useWallpaperActions(navigation);
 
   const openDetails = wallpaper => {
-    navigation.navigate('WallpaperDetails', { wallpaper });
+    navigation.navigate('WallpaperDetails', {
+      wallpaper,
+      // Loaded-list snapshot so Details swipe left/right walks the
+      // feed the user came from (windowed in the helper).
+      listContext: buildDetailsListContext(wallpapers, wallpaper, 'discover'),
+    });
   };
 
   const renderHeader = () => (

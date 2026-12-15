@@ -19,6 +19,7 @@ import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { fetchPhotographerWallpapers } from '../../../services/wallpaperApi';
 import { providerLabel } from '../../../utils/attribution';
+import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { IMAGE_HEADERS } from '../../../utils/constants';
 import {
   PHOTOGRAPHER_SUPPORT,
@@ -171,7 +172,10 @@ export function PhotographerScreen({ route, navigation }) {
   const openDetails = wallpaper => {
     // push (not navigate): Details stacks over the profile and Back
     // returns here, including Details -> creator -> Details chains.
-    navigation.push('WallpaperDetails', { wallpaper });
+    navigation.push('WallpaperDetails', {
+      wallpaper,
+      listContext: buildDetailsListContext(items, wallpaper, 'photographer'),
+    });
   };
 
   const renderStateCard = ({ icon, title, body, actionTitle, onAction }) => (

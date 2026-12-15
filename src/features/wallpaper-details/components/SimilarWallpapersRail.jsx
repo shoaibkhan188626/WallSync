@@ -113,7 +113,7 @@ export function SimilarWallpapersRail({
               onToggleFavorite={
                 onToggleFavorite ? () => onToggleFavorite(item) : undefined
               }
-              onPress={onPress}
+              onPress={similarItem => onPress(similarItem, items)}
               aspectRatio={0.66}
               style={styles.card}
             />
