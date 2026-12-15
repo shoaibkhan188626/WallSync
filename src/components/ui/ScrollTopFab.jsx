@@ -14,7 +14,7 @@ export function shouldShowScrollTop(offsetY) {
   return Number(offsetY) > SCROLL_TOP_THRESHOLD;
 }
 
-export function ScrollTopFab({ visible, onPress }) {
+export function ScrollTopFab({ visible, onPress, bottomOffset }) {
   const { theme, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const fabAnim = useRef(new Animated.Value(0)).current;
@@ -43,7 +43,12 @@ export function ScrollTopFab({ visible, onPress }) {
       style={[
         styles.scrollTopWrapper,
         {
-          bottom: Math.max(insets.bottom, theme.spacing.sm) + 74,
+          // Default clears the tab bar (Discover/Search); stack
+          // screens without one (photographer profile) pass a
+          // smaller bottomOffset.
+          bottom:
+            bottomOffset ??
+            Math.max(insets.bottom, theme.spacing.sm) + 74,
           right: theme.spacing.md,
           opacity: fabAnim,
           transform: [{ translateY: fabTranslateY }, { scale: fabScale }],

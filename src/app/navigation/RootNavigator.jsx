@@ -10,6 +10,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useTheme } from '../../hooks/useTheme';
 import { MainTabNavigator } from './MainTabNavigator';
 import { WallpaperDetailsScreen } from '../../features/wallpaper-details/screens/WallpaperDetailsScreen';
+import { PhotographerScreen } from '../../features/photographer/screens/PhotographerScreen';
 import { LicencesScreen } from '../../features/settings/screens/LicencesScreen';
 import { ImportScreen } from '../../features/import/screens/ImportScreen';
 import {
@@ -95,6 +96,14 @@ export function RootNavigator() {
           name="WallpaperDetails"
           component={WallpaperDetailsScreen}
           options={{ animation: 'slide_from_bottom' }}
+        />
+        {/* Stacked like Details so Details -> creator -> Details
+            chains push/pop naturally and Back returns to the
+            profile. */}
+        <Stack.Screen
+          name="Photographer"
+          component={PhotographerScreen}
+          options={{ animation: 'slide_from_right' }}
         />
       </Stack.Navigator>
     </NavigationContainer>

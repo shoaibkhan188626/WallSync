@@ -21,7 +21,6 @@ import {
   FolderPlus,
   Wallpaper,
   ShieldCheck,
-  User,
   Maximize2,
   Smartphone,
   Lock,
@@ -75,6 +74,8 @@ import { knownDimensions, resolveHdBadge } from '../../../utils/hdBadge';
 import { buildWallpaperInfo } from '../../../utils/wallpaperInfo';
 import { formatBytes } from '../../../utils/vault';
 import { buildAttribution } from '../../../utils/attribution';
+import { photographerFromWallpaper } from '../../../utils/photographer';
+import { PhotographerLink } from '../../photographer/components/PhotographerLink';
 import { shareWallpaper } from '../../../services/shareService';
 import {
   GlassCard,
@@ -135,7 +136,11 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [sharing, setSharing] = useState(false);
   const [studioVisible, setStudioVisible] = useState(false);
   const [attributionVisible, setAttributionVisible] = useState(false);
-  const [infoVisible, setInfoVisible] = useState(false);
+  // openInfo: long-press action sheet's Info action lands here with
+  // the info sheet already open.
+  const [infoVisible, setInfoVisible] = useState(
+    route.params?.openInfo === true,
+  );
   const [infoHistory, setInfoHistory] = useState([]);
   const [infoVaultManifest, setInfoVaultManifest] = useState({});
   const [edits, setEdits] = useState(DEFAULT_EDITS);
@@ -426,6 +431,15 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     historyEntries: infoHistory,
   });
   const primaryIconColor = isDark ? '#090B10' : '#FFFFFF';
+  // Null for legacy items without photographerInfo: name renders
+  // plain, never as a fake link (see utils/photographer).
+  const photographer = photographerFromWallpaper(wallpaper);
+  const openPhotographer = target => {
+    setInfoVisible(false);
+    // push so Back from the profile returns to this Details, and a
+    // wallpaper opened from the profile stacks a fresh Details.
+    navigation.push('Photographer', { photographer: target });
+  };
 
   const currentCrop = () => {
     const g = gestureStateRef.current;
@@ -830,7 +844,8 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         <Animated.View
           style={[
             styles.zoomHint,
-            { bottom: insets.bottom + 248, opacity: hudOpacity },
+            // Above the compact sheet (sheet + similar rail).
+            { bottom: insets.bottom + 372, opacity: hudOpacity },
           ]}
         >
           <ZoomIn size={16} color="#F4F5F8" />
@@ -871,141 +886,161 @@ export function WallpaperDetailsScreen({ route, navigation }) {
       >
         <ScrollView
           showsVerticalScrollIndicator={false}
-          // Cap the sheet so the similar rail scrolls within it
-          // instead of covering the wallpaper.
-          style={{ maxHeight: screenHeight * 0.72 }}
+          // Compact sheet: capped well under half the screen so the
+          // wallpaper dominates; on short screens the sheet scrolls
+          // within the cap instead of covering the image.
+          style={{ maxHeight: screenHeight * 0.64 }}
           contentContainerStyle={[
             styles.sheetScroll,
             {
-              paddingBottom: insets.bottom + theme.spacing.xl,
-              paddingHorizontal: theme.spacing.md,
+              paddingBottom: insets.bottom + theme.spacing.sm,
+              paddingHorizontal: theme.spacing.sm,
             },
           ]}
         >
-          <GlassCard variant="surface" padding="lg" radius="xl" elevated>
+          <GlassCard
+            variant="surface"
+            padding={14}
+            radius="xl"
+            elevated
+            testID="details-sheet"
+          >
             <View style={styles.providerRow}>
               <AppText
                 variant="label"
                 color="primary"
+                numberOfLines={1}
                 style={{ letterSpacing: 1.1 }}
               >
                 {source.provider.toUpperCase()}
               </AppText>
               {dimensions && (
-                <AppText variant="label" color="textSecondary">
+                <AppText variant="label" color="textSecondary" numberOfLines={1}>
                   {dimensions.width} × {dimensions.height}
                 </AppText>
               )}
             </View>
 
-            <AppText variant="title" style={{ marginTop: theme.spacing.xxs }}>
+            <AppText
+              variant="heading"
+              numberOfLines={2}
+              ellipsizeMode="tail"
+              testID="details-title"
+              style={{ marginTop: 2 }}
+            >
               {metadata.title}
             </AppText>
 
-            <View style={[styles.metaRow, { marginTop: theme.spacing.xs }]}>
-              <User size={14} color={theme.colors.textSecondary} />
-              <AppText variant="caption" style={{ marginLeft: 6 }}>
-                {source.photographer}
-              </AppText>
-            </View>
+            <PhotographerLink
+              name={source.photographer}
+              photographer={photographer}
+              onPress={openPhotographer}
+              style={{ marginTop: 2 }}
+            />
 
             <View
               style={[
                 styles.actionRow,
-                { marginTop: theme.spacing.lg, gap: theme.spacing.sm },
+                { marginTop: theme.spacing.sm, gap: theme.spacing.xs },
               ]}
             >
               <AppButton
                 title={applying ? 'Applying...' : 'Apply'}
                 variant="primary"
+                size="sm"
                 loading={applying}
-                leftIcon={<Wallpaper size={17} color={primaryIconColor} />}
+                leftIcon={<Wallpaper size={15} color={primaryIconColor} />}
                 onPress={() => setApplySheetVisible(true)}
-                style={styles.primaryAction}
+                style={[styles.primaryAction, styles.compactAction]}
               />
               <AppButton
                 title={downloading ? 'Saving...' : 'Download'}
                 variant="glass"
+                size="sm"
                 loading={downloading}
-                leftIcon={<Download size={17} color={theme.colors.text} />}
+                leftIcon={<Download size={15} color={theme.colors.text} />}
                 onPress={handleDownload}
                 accessibilityLabel="Download to gallery"
-                style={styles.secondaryAction}
+                style={[styles.secondaryAction, styles.compactAction]}
               />
               <AppButton
                 title="Customize"
                 variant="glass"
-                leftIcon={<SlidersHorizontal size={17} color={theme.colors.text} />}
+                size="sm"
+                leftIcon={
+                  <SlidersHorizontal size={15} color={theme.colors.text} />
+                }
                 onPress={() => setStudioVisible(true)}
                 accessibilityLabel="Open customization studio"
-                style={styles.secondaryAction}
+                style={[styles.customizeAction, styles.compactAction]}
               />
             </View>
             {hasEdits(edits) && (
               <AppText
                 variant="caption"
                 color="textSecondary"
-                style={{ marginTop: theme.spacing.sm }}
+                style={{ marginTop: theme.spacing.xs }}
               >
                 Edits: {describeEdits(edits)} — applied and downloaded copies
                 include them; the original is unchanged.
               </AppText>
             )}
 
-            <Divider spacing="lg" />
+            <Divider spacing="sm" />
 
+            {/* Licence + orientation on one compact line; the licence
+                half stays the attribution tap target. */}
             <View style={styles.infoGrid}>
               <Pressable
                 onPress={() => setAttributionVisible(true)}
+                hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel={`Licence and attribution: ${license.type}`}
                 style={({ pressed }) => [
                   styles.infoItem,
+                  styles.licenceItem,
                   pressed && styles.pressedDim,
                 ]}
               >
-                <ShieldCheck size={16} color={theme.colors.success} />
-                <View style={{ marginLeft: theme.spacing.xs, flex: 1 }}>
-                  <AppText variant="label">LICENSE</AppText>
-                  <AppText
-                    variant="caption"
-                    color="text"
-                    style={{ marginTop: 2 }}
-                  >
-                    {license.type} · Attribution
-                  </AppText>
-                </View>
+                <ShieldCheck size={15} color={theme.colors.success} />
+                <AppText
+                  variant="caption"
+                  color="text"
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                  style={styles.infoItemText}
+                >
+                  {`${license.type} · Attribution`}
+                </AppText>
               </Pressable>
 
               <View style={styles.infoItem}>
-                <Maximize2 size={16} color={theme.colors.accent} />
-                <View style={{ marginLeft: theme.spacing.xs, flex: 1 }}>
-                  <AppText variant="label">ORIENTATION</AppText>
-                  <AppText
-                    variant="caption"
-                    color="text"
-                    style={{ marginTop: 2 }}
-                  >
-                    Portrait • High-Res
-                  </AppText>
-                </View>
+                <Maximize2 size={15} color={theme.colors.accent} />
+                <AppText
+                  variant="caption"
+                  color="text"
+                  numberOfLines={1}
+                  style={styles.infoItemText}
+                >
+                  Portrait • High-Res
+                </AppText>
               </View>
             </View>
-          </GlassCard>
 
-          {/* Below actions/metadata, inside the sheet scroll view:
-              never overlaps the image pinch/pan canvas. push (not
-              navigate) so each similar wallpaper stacks a fresh
-              Details and Back returns here. */}
-          <SimilarWallpapersRail
-            wallpaper={wallpaper}
-            onPress={item =>
-              navigation.push('WallpaperDetails', { wallpaper: item })
-            }
-            isFavorite={isFavorite}
-            onToggleFavorite={item => isReady && toggleFavorite(item)}
-            style={{ marginTop: theme.spacing.md }}
-          />
+            {/* Similar rail integrated into the sheet card as a
+                compact section: never overlaps the image pinch/pan
+                canvas. push (not navigate) so each similar
+                wallpaper stacks a fresh Details and Back returns
+                here. */}
+            <SimilarWallpapersRail
+              wallpaper={wallpaper}
+              onPress={item =>
+                navigation.push('WallpaperDetails', { wallpaper: item })
+              }
+              isFavorite={isFavorite}
+              onToggleFavorite={item => isReady && toggleFavorite(item)}
+            />
+          </GlassCard>
         </ScrollView>
       </Animated.View>
 
@@ -1238,9 +1273,18 @@ export function WallpaperDetailsScreen({ route, navigation }) {
                           ]}
                         />
                       )}
-                    <AppText variant="caption" color="text" style={{ flex: 1 }}>
-                      {row.value}
-                    </AppText>
+                    {row.label === 'Creator' && photographer ? (
+                      <PhotographerLink
+                        name={row.value}
+                        photographer={photographer}
+                        onPress={openPhotographer}
+                        showIcon={false}
+                      />
+                    ) : (
+                      <AppText variant="caption" color="text" style={{ flex: 1 }}>
+                        {row.value}
+                      </AppText>
+                    )}
                   </View>
                 </View>
               ))}
@@ -1574,10 +1618,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
   actionRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1586,7 +1626,15 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   secondaryAction: {
-    flex: 1,
+    flex: 1.1,
+  },
+  customizeAction: {
+    flex: 1.25,
+  },
+  // size="sm" buttons with tighter horizontal padding so all three
+  // labels fit one compact row on narrow phones.
+  compactAction: {
+    paddingHorizontal: 6,
   },
   studioBackdrop: {
     justifyContent: 'flex-end',
@@ -1594,12 +1642,20 @@ const styles = StyleSheet.create({
   },
   infoGrid: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 12,
   },
   infoItem: {
     flex: 1,
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
+  },
+  licenceItem: {
+    flex: 1.4,
+  },
+  infoItemText: {
+    flex: 1,
+    marginLeft: 6,
   },
   pressedDim: { opacity: 0.7 },
   sheetTitle: { marginTop: 2 },

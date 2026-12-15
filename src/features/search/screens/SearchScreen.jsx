@@ -33,6 +33,8 @@ import {
   ScrollTopFab,
 } from '../../../components';
 import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
+import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
+import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
 
 const PAGE_SIZE = 20;
 
@@ -154,6 +156,9 @@ export function SearchScreen({ navigation }) {
   const scrollToTop = () => {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   };
+
+  const { openWallpaperActions, actionSheetProps } =
+    useWallpaperActions(navigation);
 
   const openDetails = wallpaper => {
     navigation.navigate('WallpaperDetails', { wallpaper });
@@ -344,12 +349,14 @@ export function SearchScreen({ navigation }) {
             isFavorite={isFavorite(item.id)}
             onToggleFavorite={() => isReady && toggleFavorite(item)}
             onPress={openDetails}
+            onLongPress={openWallpaperActions}
             style={styles.gridItem}
           />
         )}
       />
 
       <ScrollTopFab visible={showScrollTop} onPress={scrollToTop} />
+      <WallpaperActionSheet {...actionSheetProps} />
     </ScreenContainer>
   );
 }

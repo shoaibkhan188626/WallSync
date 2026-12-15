@@ -8,7 +8,7 @@ import {
 import { useTheme } from '../../../hooks/useTheme';
 import { searchRemoteWallpapers } from '../../../services/wallpaperApi';
 import { buildSimilarQuery, filterSimilarItems } from '../../../utils/similar';
-import { AppText, GlassCard, WallpaperCard } from '../../../components';
+import { AppText, Divider, WallpaperCard } from '../../../components';
 
 /**
  * "Similar wallpapers" rail, built app-side on the existing search
@@ -16,8 +16,12 @@ import { AppText, GlassCard, WallpaperCard } from '../../../components';
  * wallpaper, shows a small loading row, and disappears silently on
  * empty results, offline fallback or failure (including the shared
  * 429 cooldown inside wallpaperApi) — it never blocks Details.
- * Rendered inside the details sheet, below the actions/metadata
- * card, so it never intercepts the image pinch/pan gestures.
+ *
+ * Compact by design: embedded as a section of the Details sheet
+ * card (no second card, no extra padding) with small rail cards,
+ * so sheet + rail together stay well under half the screen and the
+ * wallpaper dominates again. Favourite buttons, provider labels
+ * and tap-to-open are the shared WallpaperCard's, unchanged.
  */
 export function SimilarWallpapersRail({
   wallpaper,
@@ -73,17 +77,14 @@ export function SimilarWallpapersRail({
   }
 
   return (
-    <GlassCard
-      variant="surface"
-      padding="lg"
-      radius="xl"
-      elevated
-      style={style}
-    >
-      <AppText variant="subheading">Similar wallpapers</AppText>
+    <View style={style} testID="similar-wallpapers-rail">
+      <Divider spacing="sm" />
+      <AppText variant="label" style={{ letterSpacing: 1.1 }}>
+        SIMILAR WALLPAPERS
+      </AppText>
       {loading ? (
         <View
-          style={[styles.loadingRow, { marginTop: theme.spacing.md }]}
+          style={[styles.loadingRow, { marginTop: theme.spacing.xs }]}
           accessibilityLabel="Loading similar wallpapers"
         >
           <ActivityIndicator size="small" color={theme.colors.primary} />
@@ -101,7 +102,7 @@ export function SimilarWallpapersRail({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={[
             styles.rail,
-            { marginTop: theme.spacing.md },
+            { marginTop: theme.spacing.xs },
           ]}
         >
           {items.map(item => (
@@ -113,12 +114,13 @@ export function SimilarWallpapersRail({
                 onToggleFavorite ? () => onToggleFavorite(item) : undefined
               }
               onPress={onPress}
+              aspectRatio={0.66}
               style={styles.card}
             />
           ))}
         </ScrollView>
       )}
-    </GlassCard>
+    </View>
   );
 }
 
@@ -126,13 +128,15 @@ const styles = StyleSheet.create({
   loadingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 44,
+    minHeight: 32,
   },
   rail: {
-    gap: 12,
+    gap: 8,
     paddingRight: 4,
   },
+  // 80 wide at 0.66 aspect ≈ 121 tall (was 128 wide ≈ 206 tall in
+  // its own padded card below the sheet).
   card: {
-    width: 128,
+    width: 80,
   },
 });

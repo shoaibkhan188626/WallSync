@@ -8,6 +8,7 @@ import { AppText } from './AppText';
 function WallpaperCardComponent({
   wallpaper,
   onPress,
+  onLongPress,
   isFavorite = false,
   onToggleFavorite,
   aspectRatio = 0.62,
@@ -31,8 +32,34 @@ function WallpaperCardComponent({
   return (
     <Pressable
       onPress={() => onPress?.(wallpaper)}
+      // Long-press opens the wallpaper action sheet (grid screens
+      // pass onLongPress; the Details similar rail does not). Tap
+      // behaviour is unchanged. No haptic: the codebase has no
+      // Vibration precedent and the manifest declares no VIBRATE
+      // permission.
+      onLongPress={
+        onLongPress ? () => onLongPress(wallpaper) : undefined
+      }
+      delayLongPress={350}
       accessibilityRole="button"
       accessibilityLabel={metadata.title}
+      accessibilityHint={
+        onLongPress ? 'Long press for wallpaper options' : undefined
+      }
+      accessibilityActions={
+        onLongPress
+          ? [{ name: 'longpress', label: 'Wallpaper options' }]
+          : undefined
+      }
+      onAccessibilityAction={
+        onLongPress
+          ? event => {
+              if (event.nativeEvent.actionName === 'longpress') {
+                onLongPress(wallpaper);
+              }
+            }
+          : undefined
+      }
       style={({ pressed }) => [
         styles.container,
         {

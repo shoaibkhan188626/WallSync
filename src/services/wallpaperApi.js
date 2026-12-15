@@ -13,6 +13,10 @@ import {
   sanitizeQuery,
   seededShuffle,
 } from '../utils/apiContract';
+import {
+  normalizePhotographerInfo,
+  normalizePhotographerResponse,
+} from '../utils/photographer';
 
 // Respect backend 429 Retry-After: do not hammer while cooling down.
 let rateLimitedUntil = 0;
@@ -212,6 +216,89 @@ export async function searchRemoteWallpapers({
           ? filterMockCatalog({ category, provider, query })
           : [],
     });
+  }
+}
+
+/**
+ * One page of a photographer's wallpapers:
+ *   GET /v1/photographers/:provider/:id/wallpapers?page=&pageSize=
+ * Returns the feed shape { items, page, pageSize, hasMore, partial }
+ * plus the normalized photographer. Unsupported creators come back
+ * 200 with empty items and support 'unsupported' — that is a state,
+ * not an error. Failures return fetchFailed with NO mock fallback:
+ * offline samples must never pose as a creator's work. Provider/id
+ * are taken as-is from photographerInfo (not the discover provider
+ * allowlist) so a new backend provider works without an app update;
+ * both are URI-encoded into the path.
+ */
+export async function fetchPhotographerWallpapers({
+  provider,
+  id,
+  page = 1,
+  pageSize = 20,
+  photographer = null,
+} = {}) {
+  page = clampPage(page);
+  pageSize = clampPageSize(pageSize);
+  const seed = normalizePhotographerInfo(
+    photographer || { id, provider },
+    { id, provider },
+  );
+  const providerSegment = String(provider || seed?.provider || '')
+    .trim()
+    .toLowerCase();
+  const idSegment = String(id || seed?.id || '').trim();
+  try {
+    if (!providerSegment || !idSegment) {
+      const error = new Error('missing photographer identity');
+      error.status = 400;
+      throw error;
+    }
+    const blocked = cooldownError();
+    if (blocked) throw blocked;
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+    });
+    const response = await apiRequest(
+      `/v1/photographers/${encodeURIComponent(providerSegment)}/${encodeURIComponent(idSegment)}/wallpapers?${params.toString()}`,
+      // Single-provider creator listing = filtered-request budget.
+      { timeoutMs: resolveRequestTimeoutMs({ provider: providerSegment }) },
+    );
+    const feed = normalizePhotographerResponse(response, {
+      ...(seed || {}),
+      provider: providerSegment,
+      id: idSegment,
+      page,
+      pageSize,
+    });
+    return {
+      ...feed,
+      meta: { page: feed.page, pageSize: feed.pageSize, hasMore: feed.hasMore },
+      fetchFailed: false,
+      isOfflineFallback: false,
+      warning: null,
+    };
+  } catch (error) {
+    noteRateLimit(error);
+    return {
+      items: [],
+      page,
+      pageSize,
+      hasMore: false,
+      partial: false,
+      photographer: seed,
+      meta: { page, pageSize, hasMore: false },
+      fetchFailed: true,
+      isOfflineFallback: false,
+      // Not friendlyApiMessage's default: that copy promises offline
+      // samples, which a creator profile never shows.
+      warning:
+        error?.status === 429 || error?.status === 400
+          ? friendlyApiMessage(error)
+          : 'Live catalog unavailable — check your connection and retry.',
+      retryAfterSeconds: error?.retryAfterSeconds || null,
+    };
   }
 }
 
