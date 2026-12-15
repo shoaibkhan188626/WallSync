@@ -21,6 +21,8 @@ import {
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
+import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
+import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
 import {
   ScreenContainer,
   ScreenHeader,
@@ -114,6 +116,9 @@ export function FavoritesScreen({ navigation }) {
       setSelectedCollectionId('favorites');
     }
   };
+
+  const { openWallpaperActions, actionSheetProps } =
+    useWallpaperActions(navigation);
 
   const openDetails = wallpaper => {
     navigation.navigate('WallpaperDetails', { wallpaper });
@@ -410,6 +415,7 @@ export function FavoritesScreen({ navigation }) {
             isFavorite={isFavorite(item.id)}
             onToggleFavorite={() => isReady && toggleFavorite(item)}
             onPress={openDetails}
+            onLongPress={openWallpaperActions}
             style={styles.gridItem}
           />
         )}
@@ -472,6 +478,7 @@ export function FavoritesScreen({ navigation }) {
           </GlassCard>
         </Pressable>
       </Modal>
+      <WallpaperActionSheet {...actionSheetProps} />
     </ScreenContainer>
   );
 }

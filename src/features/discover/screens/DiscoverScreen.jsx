@@ -39,6 +39,8 @@ import {
   ScrollTopFab,
 } from '../../../components';
 import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
+import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
+import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
 
 const PAGE_SIZE = 20;
 
@@ -273,6 +275,9 @@ export function DiscoverScreen({ navigation }) {
     selectedProvider !== 'all';
   const emptyState = resolveEmptyFeedState({ fetchFailed, hasFilter });
 
+  const { openWallpaperActions, actionSheetProps } =
+    useWallpaperActions(navigation);
+
   const openDetails = wallpaper => {
     navigation.navigate('WallpaperDetails', { wallpaper });
   };
@@ -446,12 +451,14 @@ export function DiscoverScreen({ navigation }) {
             isFavorite={isFavorite(item.id)}
             onToggleFavorite={() => isReady && toggleFavorite(item)}
             onPress={openDetails}
+            onLongPress={openWallpaperActions}
             style={styles.gridItem}
           />
         )}
       />
 
       <ScrollTopFab visible={showScrollTop} onPress={scrollToTop} />
+      <WallpaperActionSheet {...actionSheetProps} />
     </ScreenContainer>
   );
 }
