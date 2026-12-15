@@ -1,4 +1,8 @@
-import { storage } from './storage';
+import {
+  readStoredJSON,
+  storage as defaultStorage,
+  writeStoredJSON,
+} from './storage';
 import {
   appendHistory,
   hasRotationEntry,
@@ -11,17 +15,21 @@ export const HISTORY_STORAGE_KEY = '@wallsync/history_v1';
 // Factory for unit tests; default instance below binds the storage module.
 export function createHistoryService({ storage, now = Date.now } = {}) {
   async function loadHistory() {
-    try {
-      const raw = await storage.getItem(HISTORY_STORAGE_KEY);
-      return normalizeHistory(raw ? JSON.parse(raw) : []);
-    } catch {
-      return [];
-    }
+    // Versioned envelope with legacy raw-JSON fallback; a corrupt
+    // payload is quarantined before the empty fallback can be
+    // saved back over it (see storage.js).
+    const stored = await readStoredJSON(
+      storage,
+      HISTORY_STORAGE_KEY,
+      [],
+      Array.isArray,
+    );
+    return normalizeHistory(stored);
   }
 
   async function saveHistory(entries) {
     const normalized = normalizeHistory(entries);
-    await storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(normalized));
+    await writeStoredJSON(storage, HISTORY_STORAGE_KEY, normalized, Array.isArray);
     return normalized;
   }
 
@@ -71,7 +79,7 @@ export function createHistoryService({ storage, now = Date.now } = {}) {
   return { loadHistory, recordApply, syncRotationHistory };
 }
 
-const defaultService = createHistoryService({ storage });
+const defaultService = createHistoryService({ storage: defaultStorage });
 
 export const loadHistory = defaultService.loadHistory;
 export const recordApply = defaultService.recordApply;

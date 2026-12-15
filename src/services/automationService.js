@@ -1,5 +1,10 @@
 import { NativeModules, Platform } from 'react-native';
-import { storage } from './storage';
+import {
+  isPlainStoredObject,
+  readStoredJSON,
+  storage as defaultStorage,
+  writeStoredJSON,
+} from './storage';
 import { API_BASE_URL } from '../config/api';
 import {
   buildAutomationPayload,
@@ -18,17 +23,26 @@ export function createAutomationService({
   apiBaseUrl = '',
 } = {}) {
   async function loadAutomation() {
-    try {
-      const raw = await storage.getItem(AUTOMATION_STORAGE_KEY);
-      return normalizeAutomation(raw ? JSON.parse(raw) : {});
-    } catch {
-      return normalizeAutomation({});
-    }
+    // Versioned envelope with legacy raw-JSON fallback; a corrupt
+    // payload is quarantined before the default config can be
+    // saved back over it (see storage.js).
+    const stored = await readStoredJSON(
+      storage,
+      AUTOMATION_STORAGE_KEY,
+      {},
+      isPlainStoredObject,
+    );
+    return normalizeAutomation(stored);
   }
 
   async function saveAutomation(config) {
     const cfg = normalizeAutomation(config);
-    await storage.setItem(AUTOMATION_STORAGE_KEY, JSON.stringify(cfg));
+    await writeStoredJSON(
+      storage,
+      AUTOMATION_STORAGE_KEY,
+      cfg,
+      isPlainStoredObject,
+    );
     return cfg;
   }
 
@@ -97,7 +111,7 @@ export function createAutomationService({
 }
 
 const defaultService = createAutomationService({
-  storage,
+  storage: defaultStorage,
   nativeModule: NativeModules.WallSyncAutomation,
   platformOS: Platform.OS,
   apiBaseUrl: API_BASE_URL,

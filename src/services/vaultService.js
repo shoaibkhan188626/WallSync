@@ -1,5 +1,10 @@
 import { NativeModules, Platform } from 'react-native';
-import { storage } from './storage';
+import {
+  isPlainStoredObject,
+  readStoredJSON,
+  storage as defaultStorage,
+  writeStoredJSON,
+} from './storage';
 import { wallpaperImageUrl } from '../utils/automation';
 import { normalizeVaultManifest, planVaultSync } from '../utils/vault';
 
@@ -35,17 +40,26 @@ export function createVaultService({
     typeof nativeModule.downloadToVault === 'function';
 
   async function loadManifest() {
-    try {
-      const raw = await storage.getItem(VAULT_MANIFEST_KEY);
-      return normalizeVaultManifest(raw ? JSON.parse(raw) : {});
-    } catch {
-      return {};
-    }
+    // Versioned envelope with legacy raw-JSON fallback; a corrupt
+    // payload is quarantined before an empty manifest can be
+    // saved back over it (see storage.js).
+    const stored = await readStoredJSON(
+      storage,
+      VAULT_MANIFEST_KEY,
+      {},
+      isPlainStoredObject,
+    );
+    return normalizeVaultManifest(stored);
   }
 
   async function saveManifest(manifest) {
     const normalized = normalizeVaultManifest(manifest);
-    await storage.setItem(VAULT_MANIFEST_KEY, JSON.stringify(normalized));
+    await writeStoredJSON(
+      storage,
+      VAULT_MANIFEST_KEY,
+      normalized,
+      isPlainStoredObject,
+    );
     notifyVaultManifest(normalized);
     return normalized;
   }
@@ -136,7 +150,7 @@ export function createVaultService({
 }
 
 const defaultService = createVaultService({
-  storage,
+  storage: defaultStorage,
   nativeModule: NativeModules.WallSyncWallpaper,
   platformOS: Platform.OS,
 });
