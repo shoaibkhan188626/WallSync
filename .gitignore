@@ -80,3 +80,7 @@ yarn-error.log
 !.env.example
 creds.env
 **/creds.env
+
+# Local tooling artifacts (regenerated, machine-specific)
+.mcp.json
+dependency-graph.svg

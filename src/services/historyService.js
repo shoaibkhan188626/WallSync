@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { storage } from './storage';
 import {
   appendHistory,
   hasRotationEntry,
@@ -8,7 +8,7 @@ import {
 
 export const HISTORY_STORAGE_KEY = '@wallsync/history_v1';
 
-// Factory for unit tests; default instance below binds AsyncStorage.
+// Factory for unit tests; default instance below binds the storage module.
 export function createHistoryService({ storage, now = Date.now } = {}) {
   async function loadHistory() {
     try {
@@ -71,7 +71,7 @@ export function createHistoryService({ storage, now = Date.now } = {}) {
   return { loadHistory, recordApply, syncRotationHistory };
 }
 
-const defaultService = createHistoryService({ storage: AsyncStorage });
+const defaultService = createHistoryService({ storage });
 
 export const loadHistory = defaultService.loadHistory;
 export const recordApply = defaultService.recordApply;

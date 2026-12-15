@@ -14,7 +14,7 @@ import {
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { storage } from '../../../services/storage';
 import {
   ArrowLeft,
   Heart,
@@ -230,12 +230,12 @@ export function WallpaperDetailsScreen({ route, navigation }) {
 
   const dismissZoomHint = useCallback(() => {
     setShowZoomHint(false);
-    AsyncStorage.setItem(ZOOM_HINT_STORAGE_KEY, '1').catch(() => {});
+    storage.setString(ZOOM_HINT_STORAGE_KEY, '1').catch(() => {});
   }, []);
 
   useEffect(() => {
     let cancelled = false;
-    AsyncStorage.getItem(ZOOM_HINT_STORAGE_KEY)
+    storage.getString(ZOOM_HINT_STORAGE_KEY)
       .then(seen => {
         if (!cancelled && !seen) {
           setShowZoomHint(true);

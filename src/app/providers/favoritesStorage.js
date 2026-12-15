@@ -15,3 +15,10 @@ export function parseStored(raw, sanitize, fallback) {
   if (!raw) return fallback;
   try { return sanitize(JSON.parse(raw)); } catch { return fallback; }
 }
+
+// Timestamp alone collides when two collections are created in the
+// same millisecond (double-tap / scripted creates); the random
+// suffix makes ids unique while staying short and sortable-ish.
+export function makeCollectionId(now = Date.now(), random = Math.random()) {
+  return `col_${now.toString(36)}_${random.toString(36).slice(2, 8)}`;
+}

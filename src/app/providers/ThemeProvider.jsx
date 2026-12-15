@@ -1,4 +1,4 @@
-﻿import React, {
+import React, {
   createContext,
   useCallback,
   useEffect,
@@ -6,7 +6,7 @@
   useState,
 } from 'react';
 import { useColorScheme } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { storage } from '../../services/storage';
 import { createTheme } from '../../theme';
 
 const THEME_STORAGE_KEY = '@wallsync/theme_mode';
@@ -24,7 +24,7 @@ export function ThemeProvider({ children }) {
 
     const loadSavedTheme = async () => {
       try {
-        const saved = await AsyncStorage.getItem(THEME_STORAGE_KEY);
+        const saved = await storage.getString(THEME_STORAGE_KEY);
         if (isMounted && saved && VALID_PREFERENCES.includes(saved)) {
           setThemePreference(saved);
         }
@@ -51,7 +51,7 @@ export function ThemeProvider({ children }) {
 
     setThemePreference(nextPreference);
     try {
-      await AsyncStorage.setItem(THEME_STORAGE_KEY, nextPreference);
+      await storage.setString(THEME_STORAGE_KEY, nextPreference);
     } catch (error) {
       console.warn('[ThemeProvider] Failed to persist theme:', error);
     }

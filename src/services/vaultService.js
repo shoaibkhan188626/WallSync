@@ -1,5 +1,5 @@
 import { NativeModules, Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { storage } from './storage';
 import { wallpaperImageUrl } from '../utils/automation';
 import { normalizeVaultManifest, planVaultSync } from '../utils/vault';
 
@@ -22,7 +22,7 @@ function notifyVaultManifest(manifest) {
   });
 }
 
-// Factory for unit tests; default instance binds AsyncStorage + native.
+// Factory for unit tests; default instance binds the storage module + native.
 export function createVaultService({
   storage,
   nativeModule,
@@ -136,7 +136,7 @@ export function createVaultService({
 }
 
 const defaultService = createVaultService({
-  storage: AsyncStorage,
+  storage,
   nativeModule: NativeModules.WallSyncWallpaper,
   platformOS: Platform.OS,
 });

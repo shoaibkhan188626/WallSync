@@ -95,8 +95,11 @@ class WallSyncWidgetProvider : AppWidgetProvider() {
         context.getString(R.string.widget_content_description, status)
       )
 
+      // Explicit component + package-scoped: only this app's own
+      // PendingIntent can deliver ROTATE (receiver is not exported).
       val rotateIntent = Intent(context, WallSyncWidgetProvider::class.java)
         .setAction(ACTION_ROTATE)
+        .setPackage(context.packageName)
       val rotatePending = pendingIntent(context, rotateIntent, id * 2)
       views.setOnClickPendingIntent(R.id.widget_rotate, rotatePending)
       views.setOnClickPendingIntent(R.id.widget_rotate_button, rotatePending)

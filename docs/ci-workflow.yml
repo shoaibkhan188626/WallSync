@@ -1,0 +1,54 @@
+# Move this file to .github/workflows/ci.yml to enable CI.
+# It is committed under docs/ because the Muse GitHub App installation
+# lacks the 'workflows' write permission (403 on .github/workflows/*).
+# Once the permission is granted (repo Settings -> GitHub Apps) or the
+# file is moved via the GitHub web UI, CI runs lint + tests + assembleDebug.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test -- --ci
+
+  android-debug:
+    # Compiles the Kotlin/native code (no secrets needed for a debug
+    # build) so native breakage is caught before it reaches a device.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle
+            android/app/*.gradle
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37" "build-tools;37.0.0" \
+            "ndk;27.1.12297006" "cmake;3.22.1"
+      - run: npm ci
+      - name: Assemble debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon

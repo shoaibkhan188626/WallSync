@@ -24,6 +24,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import com.wallsync.BuildConfig
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -563,7 +564,17 @@ internal object WallpaperEngine {
             }
           }
         }
-        "http", "https" -> downloadToTempFile(context, sourceUri.trim()).also { tempFile = it }
+        "https" -> downloadToTempFile(context, sourceUri.trim()).also { tempFile = it }
+        // Cleartext is a dev-only convenience (local backend/mock);
+        // release builds must never fetch wallpaper bytes over http.
+        "http" -> {
+          if (!BuildConfig.DEBUG) {
+            throw WallpaperException(
+              "INVALID_URI", "Only https wallpaper URLs are supported in release builds."
+            )
+          }
+          downloadToTempFile(context, sourceUri.trim()).also { tempFile = it }
+        }
         else -> throw WallpaperException(
           "INVALID_URI", "Only http, https and file URIs are supported."
         )
@@ -622,6 +633,12 @@ internal object WallpaperEngine {
       val protocol = current.protocol.lowercase()
       if (protocol != "http" && protocol != "https") {
         throw WallpaperException("INVALID_URI", "Redirected to an unsupported URL scheme.")
+      }
+      // No https -> http downgrade via redirect in release either.
+      if (protocol == "http" && !BuildConfig.DEBUG) {
+        throw WallpaperException(
+          "INVALID_URI", "Only https wallpaper URLs are supported in release builds."
+        )
       }
       val connection = (current.openConnection() as HttpURLConnection).apply {
         connectTimeout = 15_000

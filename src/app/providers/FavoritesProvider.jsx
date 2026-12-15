@@ -5,9 +5,14 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { storage } from '../../services/storage';
 import { MOCK_WALLPAPERS } from '../../services/mockWallpapers';
-import { parseStored, sanitizeCollections, sanitizeFavoriteIds, sanitizeSavedWallpapers } from './favoritesStorage';
+import {
+  makeCollectionId,
+  sanitizeCollections,
+  sanitizeFavoriteIds,
+  sanitizeSavedWallpapers,
+} from './favoritesStorage';
 
 const FAVORITES_STORAGE_KEY = '@wallsync/favorites_v1';
 const COLLECTIONS_STORAGE_KEY = '@wallsync/collections_v1';
@@ -26,21 +31,20 @@ export function FavoritesProvider({ children }) {
 
     const loadVault = async () => {
       try {
-        const [rawFavorites, rawCollections, rawSavedItems] = await Promise.all(
-          [
-            AsyncStorage.getItem(FAVORITES_STORAGE_KEY),
-            AsyncStorage.getItem(COLLECTIONS_STORAGE_KEY),
-            AsyncStorage.getItem(SAVED_ITEMS_STORAGE_KEY),
-          ],
-        );
+        const [storedFavorites, storedCollections, storedSavedItems] =
+          await Promise.all([
+            storage.getJSON(FAVORITES_STORAGE_KEY, []),
+            storage.getJSON(COLLECTIONS_STORAGE_KEY, []),
+            storage.getJSON(SAVED_ITEMS_STORAGE_KEY, {}),
+          ]);
 
         if (!isMounted) {
           return;
         }
 
-        setFavoriteIds(parseStored(rawFavorites, sanitizeFavoriteIds, []));
-        setCollections(parseStored(rawCollections, sanitizeCollections, []));
-        setSavedWallpapersMap(parseStored(rawSavedItems, sanitizeSavedWallpapers, {}));
+        setFavoriteIds(sanitizeFavoriteIds(storedFavorites));
+        setCollections(sanitizeCollections(storedCollections));
+        setSavedWallpapersMap(sanitizeSavedWallpapers(storedSavedItems));
       } catch (error) {
         console.warn('[FavoritesProvider] Failed to load vault:', error);
       } finally {
@@ -57,9 +61,41 @@ export function FavoritesProvider({ children }) {
     };
   }, []);
 
-  useEffect(() => { if (isReady) AsyncStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favoriteIds)).catch(e=>console.warn('[FavoritesProvider] Failed to save favorites:',e)); }, [favoriteIds, isReady]);
-  useEffect(() => { if (isReady) AsyncStorage.setItem(COLLECTIONS_STORAGE_KEY, JSON.stringify(collections)).catch(e=>console.warn('[FavoritesProvider] Failed to save collections:',e)); }, [collections, isReady]);
-  useEffect(() => { if (isReady) AsyncStorage.setItem(SAVED_ITEMS_STORAGE_KEY, JSON.stringify(savedWallpapersMap)).catch(e=>console.warn('[FavoritesProvider] Failed to save wallpaper snapshot:',e)); }, [savedWallpapersMap, isReady]);
+  useEffect(() => {
+    if (!isReady) {
+      return;
+    }
+    storage
+      .setJSON(FAVORITES_STORAGE_KEY, favoriteIds)
+      .catch(error =>
+        console.warn('[FavoritesProvider] Failed to save favorites:', error),
+      );
+  }, [favoriteIds, isReady]);
+
+  useEffect(() => {
+    if (!isReady) {
+      return;
+    }
+    storage
+      .setJSON(COLLECTIONS_STORAGE_KEY, collections)
+      .catch(error =>
+        console.warn('[FavoritesProvider] Failed to save collections:', error),
+      );
+  }, [collections, isReady]);
+
+  useEffect(() => {
+    if (!isReady) {
+      return;
+    }
+    storage
+      .setJSON(SAVED_ITEMS_STORAGE_KEY, savedWallpapersMap)
+      .catch(error =>
+        console.warn(
+          '[FavoritesProvider] Failed to save wallpaper snapshot:',
+          error,
+        ),
+      );
+  }, [savedWallpapersMap, isReady]);
 
   const cacheWallpaperSnapshot = useCallback(
     wallpaper => {
@@ -120,7 +156,7 @@ export function FavoritesProvider({ children }) {
       }
 
       const newCollection = {
-        id: `col_${Date.now()}`,
+        id: makeCollectionId(),
         name: trimmed,
         wallpaperIds: [],
         createdAt: new Date().toISOString(),
