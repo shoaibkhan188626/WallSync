@@ -97,7 +97,7 @@ describe('usePaginatedFeed', () => {
     expect(ref.feed.loading).toBe(false);
   });
 
-  test('clear empties items and hasMore only', async () => {
+  test('clear empties items/hasMore/loading, keeps warning surface', async () => {
     const ref = harness();
     await act(async () => {
       await ref.feed.loadPage({
@@ -108,6 +108,88 @@ describe('usePaginatedFeed', () => {
     act(() => ref.feed.clear());
     expect(ref.feed.items).toEqual([]);
     expect(ref.feed.hasMore).toBe(false);
+    expect(ref.feed.loading).toBe(false);
+    expect(ref.feed.loadingMore).toBe(false);
     expect(ref.feed.warning).toBe('offline');
+  });
+
+  // Search clear-all-filters: the in-flight search response must
+  // not repopulate the cleared feed, and loading must not stick
+  // (the stale response never clears it).
+  test('clear during in-flight replace drops the stale response', async () => {
+    const ref = harness();
+    let resolveLoad;
+    const pending = new Promise(resolve => {
+      resolveLoad = resolve;
+    });
+    let load;
+    act(() => {
+      load = ref.feed.loadPage({ fetchPage: () => pending });
+    });
+    expect(ref.feed.loading).toBe(true);
+    act(() => ref.feed.clear());
+    expect(ref.feed.loading).toBe(false);
+    let result;
+    await act(async () => {
+      resolveLoad(page(['stale']));
+      result = await load;
+    });
+    expect(result).toBeNull();
+    expect(ref.feed.items).toEqual([]);
+    expect(ref.feed.hasMore).toBe(false);
+    expect(ref.feed.loading).toBe(false);
+  });
+
+  // Same latent pattern via PhotographerScreen's clear() calls
+  // (unsupported creator / fetch-failed): an in-flight load-more
+  // landing after clear() stays dropped.
+  test('clear during in-flight append drops the stale response', async () => {
+    const ref = harness();
+    await act(async () => {
+      await ref.feed.loadPage({ fetchPage: async () => page(['a']) });
+    });
+    let resolveLoad;
+    const pending = new Promise(resolve => {
+      resolveLoad = resolve;
+    });
+    let load;
+    act(() => {
+      load = ref.feed.loadPage({
+        targetPage: 2,
+        replace: false,
+        fetchPage: () => pending,
+      });
+    });
+    expect(ref.feed.loadingMore).toBe(true);
+    act(() => ref.feed.clear());
+    expect(ref.feed.items).toEqual([]);
+    expect(ref.feed.loadingMore).toBe(false);
+    await act(async () => {
+      resolveLoad(page(['b']));
+      await load;
+    });
+    expect(ref.feed.items).toEqual([]);
+    expect(ref.feed.hasMore).toBe(false);
+    expect(ref.feed.loadingMore).toBe(false);
+  });
+
+  test('clear from onResult (Photographer fetch-failed) still ends loading', async () => {
+    const ref = {};
+    const harnessRef = harness({
+      initialLoading: true,
+      onResult: () => {
+        ref.feed.clear();
+        return false;
+      },
+    });
+    ref.feed = harnessRef.feed;
+    await act(async () => {
+      await harnessRef.feed.loadPage({
+        fetchPage: async () => page([], { fetchFailed: true }),
+      });
+    });
+    expect(harnessRef.feed.items).toEqual([]);
+    expect(harnessRef.feed.loading).toBe(false);
+    expect(harnessRef.feed.loadingMore).toBe(false);
   });
 });

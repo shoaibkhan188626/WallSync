@@ -119,11 +119,21 @@ export function usePaginatedFeed({
     [pageSize],
   );
 
-  // Empty the feed without touching loading/warning surface
-  // (Search with no active filter, unsupported photographer).
+  // Empty the feed (Search with every filter cleared, unsupported
+  // photographer). Bumping the request sequence is essential: a
+  // load already in flight must land as stale, otherwise its
+  // response repopulates the just-cleared feed. Loading flags are
+  // reset here too, because that stale response will (correctly)
+  // never clear them. The warning/offline surface is left alone.
+  // Safe to call from onResult (Photographer fetch-failed): the
+  // sequence check for the current load already passed, and
+  // loadPage still clears the loading flags after onResult returns.
   const clear = useCallback(() => {
+    requestSeqRef.current += 1;
     setItems([]);
     setHasMore(false);
+    setLoading(false);
+    setLoadingMore(false);
   }, []);
 
   return {

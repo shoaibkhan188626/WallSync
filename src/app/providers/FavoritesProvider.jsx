@@ -5,7 +5,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { storage } from '../../services/storage';
+import { isPlainStoredObject, storage } from '../../services/storage';
 import { MOCK_WALLPAPERS } from '../../services/mockWallpapers';
 import {
   makeCollectionId,
@@ -33,9 +33,16 @@ export function FavoritesProvider({ children }) {
       try {
         const [storedFavorites, storedCollections, storedSavedItems] =
           await Promise.all([
-            storage.getJSON(FAVORITES_STORAGE_KEY, []),
-            storage.getJSON(COLLECTIONS_STORAGE_KEY, []),
-            storage.getJSON(SAVED_ITEMS_STORAGE_KEY, {}),
+            // Shape validators: a corrupt/wrong-shape payload is
+            // quarantined by storage before the empty fallback
+            // below can be saved back over it.
+            storage.getJSON(FAVORITES_STORAGE_KEY, [], Array.isArray),
+            storage.getJSON(COLLECTIONS_STORAGE_KEY, [], Array.isArray),
+            storage.getJSON(
+              SAVED_ITEMS_STORAGE_KEY,
+              {},
+              isPlainStoredObject,
+            ),
           ]);
 
         if (!isMounted) {
@@ -66,7 +73,7 @@ export function FavoritesProvider({ children }) {
       return;
     }
     storage
-      .setJSON(FAVORITES_STORAGE_KEY, favoriteIds)
+      .setJSON(FAVORITES_STORAGE_KEY, favoriteIds, Array.isArray)
       .catch(error =>
         console.warn('[FavoritesProvider] Failed to save favorites:', error),
       );
@@ -77,7 +84,7 @@ export function FavoritesProvider({ children }) {
       return;
     }
     storage
-      .setJSON(COLLECTIONS_STORAGE_KEY, collections)
+      .setJSON(COLLECTIONS_STORAGE_KEY, collections, Array.isArray)
       .catch(error =>
         console.warn('[FavoritesProvider] Failed to save collections:', error),
       );
@@ -88,7 +95,7 @@ export function FavoritesProvider({ children }) {
       return;
     }
     storage
-      .setJSON(SAVED_ITEMS_STORAGE_KEY, savedWallpapersMap)
+      .setJSON(SAVED_ITEMS_STORAGE_KEY, savedWallpapersMap, isPlainStoredObject)
       .catch(error =>
         console.warn(
           '[FavoritesProvider] Failed to save wallpaper snapshot:',
