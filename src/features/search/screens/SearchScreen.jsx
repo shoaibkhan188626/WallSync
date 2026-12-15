@@ -17,6 +17,7 @@ import {
   
 } from '../../../utils/constants';
 import { resolveEmptyFeedState } from '../../../utils/feedState';
+import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { searchRemoteWallpapers } from '../../../services/wallpaperApi';
 import { resolveHasMore } from '../../../utils/pagination';
 import {
@@ -161,7 +162,10 @@ export function SearchScreen({ navigation }) {
     useWallpaperActions(navigation);
 
   const openDetails = wallpaper => {
-    navigation.navigate('WallpaperDetails', { wallpaper });
+    navigation.navigate('WallpaperDetails', {
+      wallpaper,
+      listContext: buildDetailsListContext(results, wallpaper, 'search'),
+    });
   };
 
   const renderHeader = () => (
