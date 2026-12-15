@@ -1,5 +1,5 @@
 import { NativeModules, Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { storage } from './storage';
 import { API_BASE_URL } from '../config/api';
 import {
   buildAutomationPayload,
@@ -9,7 +9,7 @@ import {
 
 export const AUTOMATION_STORAGE_KEY = '@wallsync/automation_v1';
 
-// Factory for unit tests; default instance below binds AsyncStorage, the
+// Factory for unit tests; default instance below binds the storage module, the
 // real native module and the API base URL from JS config.
 export function createAutomationService({
   storage,
@@ -97,7 +97,7 @@ export function createAutomationService({
 }
 
 const defaultService = createAutomationService({
-  storage: AsyncStorage,
+  storage,
   nativeModule: NativeModules.WallSyncAutomation,
   platformOS: Platform.OS,
   apiBaseUrl: API_BASE_URL,

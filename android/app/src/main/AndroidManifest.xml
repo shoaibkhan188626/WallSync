@@ -59,13 +59,16 @@
           android:name="android.service.quicksettings.ACTIVE_TILE"
           android:value="true" />
       </service>
+      <!-- exported=false: the system still delivers APPWIDGET_UPDATE,
+           and the widget tap PendingIntent is sent with this app's
+           identity, but other apps can no longer broadcast the ROTATE
+           action (explicitly or implicitly) to trigger a rotation. -->
       <receiver
         android:name=".wallpaper.WallSyncWidgetProvider"
-        android:exported="true"
+        android:exported="false"
         android:label="@string/widget_title">
         <intent-filter>
             <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            <action android:name="com.wallsync.widget.ROTATE" />
         </intent-filter>
         <meta-data
             android:name="android.appwidget.provider"
