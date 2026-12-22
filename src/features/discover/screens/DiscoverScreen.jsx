@@ -31,7 +31,6 @@ import {
 import { loadAutomation } from '../../../services/automationService';
 import {
   ScreenContainer,
-  SectionHeader,
   AppButton,
   GlassCard,
   AppText,
@@ -98,6 +97,7 @@ export function DiscoverScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [automation, setAutomation] = useState(null);
+  const [showFilters, setShowFilters] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -367,17 +367,15 @@ export function DiscoverScreen({ navigation }) {
           The sliders button still jumps there for filtered search. */}
       <View style={styles.headerRow}>
         <View style={styles.titleBlock}>
-          <AppText variant="label" color="textSecondary" style={styles.eyebrow}>
-            WALLSYNC STUDIO
-          </AppText>
           <AppText variant="title" numberOfLines={1}>
             Discover
           </AppText>
         </View>
         <IconButton
           icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
-          accessibilityLabel="Open search filters"
-          onPress={() => navigation.navigate('Search')}
+          accessibilityLabel={showFilters ? 'Hide filters' : 'Show filters'}
+          accessibilityState={{ expanded: showFilters || hasFilter }}
+          onPress={() => setShowFilters(value => !value)}
         />
       </View>
 
@@ -388,6 +386,8 @@ export function DiscoverScreen({ navigation }) {
         style={{ marginBottom: theme.spacing.sm }}
       />
 
+      {(showFilters || hasFilter) && (
+        <>
       <CategoryPillList
         categories={WALLPAPER_PROVIDERS}
         selectedId={selectedProvider}
@@ -401,8 +401,10 @@ export function DiscoverScreen({ navigation }) {
         onToneChange={setSelectedTone}
         color={selectedColor}
         onColorChange={setSelectedColor}
-        style={{ marginBottom: theme.spacing.md }}
+        style={{ marginBottom: theme.spacing.sm }}
       />
+        </>
+      )}
 
       {(isOfflineFallback || warning) && (
         <GlassCard
@@ -449,7 +451,7 @@ export function DiscoverScreen({ navigation }) {
         padding="sm"
         onPress={() => navigation.navigate('Settings')}
         accessibilityLabel="Open auto-rotation settings"
-        style={{ marginBottom: theme.spacing.md }}
+        style={{ marginBottom: theme.spacing.sm }}
       >
         <View style={styles.badgeRow}>
           <RefreshCw size={14} color={theme.colors.primary} />
@@ -469,11 +471,6 @@ export function DiscoverScreen({ navigation }) {
           <ChevronRight size={15} color={theme.colors.textSecondary} />
         </View>
       </GlassCard>
-
-      <SectionHeader
-        title={isOfflineFallback ? 'Curated Offline Feed' : 'Live Curated Feed'}
-        subtitle={`${wallpapers.length} high-resolution photographs`}
-      />
 
       {(loadingInitial || switchingFeed) && (
         <View accessibilityLabel="Loading wallpapers">
@@ -605,8 +602,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    paddingTop: 8,
-    paddingBottom: 14,
+    paddingTop: 4,
+    paddingBottom: 8,
   },
   titleBlock: {
     flex: 1,

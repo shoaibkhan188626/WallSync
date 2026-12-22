@@ -143,7 +143,7 @@ describe('WallpaperCard long-press', () => {
       );
     });
     const card = renderer.root
-      .findAllByProps({ accessibilityLabel: 'Mountain light' })
+      .findAllByProps({ accessibilityLabel: 'Mountain light by Jane Doe, unsplash' })
       .find(node => node.props.onLongPress);
     expect(card).toBeTruthy();
     expect(card.props.delayLongPress).toBe(350);
@@ -175,7 +175,7 @@ describe('WallpaperCard long-press', () => {
       );
     });
     const card = renderer.root
-      .findAllByProps({ accessibilityLabel: 'Mountain light' })
+      .findAllByProps({ accessibilityLabel: 'Mountain light by Jane Doe, unsplash' })
       .find(node => node.props.onPress);
     expect(card.props.onLongPress).toBeUndefined();
     expect(card.props.accessibilityActions).toBeUndefined();

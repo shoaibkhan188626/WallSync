@@ -27,7 +27,7 @@ export function SearchInput({
     }
   };
 
-  const containerBg = isDark ? (isFocused ? '#121216' : '#0A0A0C') : '#FFFFFF';
+  const containerBg = isDark ? (isFocused ? '#2C2C2C' : '#1E1E1E') : '#FFFFFF';
 
   const iconWellBg = isFocused
     ? isDark
@@ -71,6 +71,8 @@ export function SearchInput({
         onChangeText={onChangeText}
         onSubmitEditing={onSubmitEditing}
         placeholder={placeholder}
+        accessibilityLabel={placeholder}
+        accessibilityRole="search"
         placeholderTextColor={theme.colors.textMuted}
         autoFocus={autoFocus}
         editable={editable && !onPress}

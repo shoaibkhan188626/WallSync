@@ -116,14 +116,14 @@ const styles = StyleSheet.create({
   allPill: {
     paddingHorizontal: 14,
     paddingVertical: 10,
-    minHeight: 44,
+    minHeight: 48,
     justifyContent: 'center',
     borderWidth: 1,
     marginRight: 4,
   },
   swatchTouch: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
