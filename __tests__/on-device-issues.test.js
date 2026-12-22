@@ -37,6 +37,8 @@ describe('on-device issues', () => {
     const r = await searchRemoteWallpapers({ query: 'mountain lake' });
     expect(r.items.map(i => i.id)).toEqual(['a']);
     expect(filterRelevantSearchResults([item('c', 'x', ['lake'])], 'lake')).toHaveLength(1);
+    // Regression: substring "subject" in ARTIC tag "Christian subjects"
+    expect(filterRelevantSearchResults([item('d', 'Assumption', ['Christian subjects'])], 'zzqxwkj nonexistent subject 12345')).toHaveLength(0);
   });
 
   test('partial short page still hasMore so feed can continue', () => {

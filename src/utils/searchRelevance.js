@@ -44,7 +44,11 @@ export function filterRelevantSearchResults(items, query) {
       ...(item?.metadata?.categories || []),
     ].filter(Boolean);
     if (!judged.length) return true;
-    const haystack = itemHaystack(item);
-    return tokens.some(token => haystack.includes(token));
+    // Word-level match (plural-tolerant): substring matching let
+    // "subject" match the ARTIC tag "Christian subjects".
+    const words = new Set(itemHaystack(item).split(/[^a-z0-9]+/));
+    return tokens.some(
+      token => words.has(token) || words.has(`${token}s`) || words.has(`${token}es`),
+    );
   });
 }
