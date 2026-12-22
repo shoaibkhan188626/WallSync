@@ -156,8 +156,32 @@ class WallSyncWallpaperModule(
   @ReactMethod
   fun clearVault(promise: Promise) {
     runLocked(promise, "VAULT_FAILED") {
-      WallpaperEngine.clearVault(reactApplicationContext)
-      true
+      // Structured per-file result (WS37), not a bare true:
+      // { deleted: [path], failed: [{path, error}],
+      //   deletedCount, failedCount, complete }
+      val result = WallpaperEngine.clearVault(reactApplicationContext)
+      Arguments.createMap().apply {
+        putArray(
+          "deleted",
+          Arguments.createArray().apply {
+            result.deleted.forEach { pushString(it) }
+          }
+        )
+        putArray(
+          "failed",
+          Arguments.createArray().apply {
+            result.failed.forEach { failure ->
+              pushMap(Arguments.createMap().apply {
+                putString("path", failure.path)
+                putString("error", failure.error)
+              })
+            }
+          }
+        )
+        putInt("deletedCount", result.deleted.size)
+        putInt("failedCount", result.failed.size)
+        putBoolean("complete", result.complete)
+      }
     }
   }
 

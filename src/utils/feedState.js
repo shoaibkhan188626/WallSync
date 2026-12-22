@@ -28,7 +28,12 @@ import {
  *                 cursor/Load More like deadline/budget; only a
  *                 depth-limit page with no continuation at all
  *                 reads as the browsing limit.
- *   cursor-too-large — explicit cursorError state, refresh only.
+ *   cursor-too-large / cursor-expired / cursor-unavailable —
+ *                 explicit cursorError state, refresh (restart)
+ *                 only; the dead cursor is cleared, never replayed.
+ *   service-unavailable / allProvidersFailed — complete failure:
+ *                 Retry only, never Load More (that would present
+ *                 skipping an unanswered page as progress).
  *   deadline /
  *   budget      — page cut short server-side: Retry AND, when a
  *                 continuation exists (hasMore/cursor), Load More.
@@ -38,6 +43,7 @@ export function resolveEmptyFeedState({
   hasFilter = false,
   partial = false,
   serviceUnavailable = false,
+  allProvidersFailed = false,
   hasMore = false,
   page = 1,
   maxPage = 100,
@@ -59,33 +65,48 @@ export function resolveEmptyFeedState({
   // A terminal stopReason suppresses Load More even if a stale
   // hasMore/cursor is still around; a stored cursor counts as a
   // continuation for deadline/budget pages.
+  // Complete failure is never progress, whatever stale
+  // hasMore/cursor the failed page carried.
+  const completeFailure = Boolean(serviceUnavailable || allProvidersFailed);
   const showLoadMore =
     !terminal &&
     !cursorError &&
+    !completeFailure &&
     (Boolean(hasMore) || (retryableStop && Boolean(cursor))) &&
     Number(page) < Number(maxPage);
   const base = {
     showLoadMore,
     stopReason: reason,
     cursorError: cursorError || null,
-    cached: Boolean(cached),
+    cached: Boolean(cached || cachePartial),
+    // cachePartial is a subset of partial+cached everywhere:
+    // an explicit flag implies both, cached+partial implies it.
     cachePartial: Boolean(cachePartial || (cached && partial)),
+    completeFailure,
   };
   if (cursorError) {
-    // Oversized continuation token: explicit state, refresh/retry
-    // only — Load More would replay a token that cannot be sent,
-    // and silently restarting page 1 would duplicate results.
+    // Dead continuation token (too large / expired / store
+    // unavailable): explicit state, refresh/restart only — Load
+    // More would replay a token that cannot continue, and
+    // silently restarting page 1 would duplicate results.
+    const kindByCode = {
+      CURSOR_TOO_LARGE: 'cursor-too-large',
+      CURSOR_EXPIRED: 'cursor-expired',
+      CURSOR_UNAVAILABLE: 'cursor-unavailable',
+      CURSOR_INVALID: 'cursor-invalid',
+    };
     return {
       ...base,
-      kind: 'cursor-too-large',
+      kind: kindByCode[cursorError.code] || 'cursor-too-large',
       title: "Couldn't continue this feed",
       body:
         cursorError.message ||
         'The continuation token was too large. Refresh to start a fresh set.',
       showRetry: true,
+      showRestart: true,
     };
   }
-  if (base.cachePartial && !serviceUnavailable) {
+  if (base.cachePartial && !completeFailure) {
     // A cached partial page is partial, never a complete/empty
     // result: retry (and Load More when a continuation exists).
     return {
@@ -96,7 +117,7 @@ export function resolveEmptyFeedState({
       showRetry: true,
     };
   }
-  if (serviceUnavailable) {
+  if (completeFailure) {
     return {
       ...base,
       kind: 'service-unavailable',

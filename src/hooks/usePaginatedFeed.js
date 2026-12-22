@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import {
+  cursorErrorFromError,
   extractCursor,
   extractCursorError,
   extractStopReason,
@@ -78,6 +79,7 @@ export function usePaginatedFeed({
   const [partial, setPartial] = useState(false);
   const [providerWarnings, setProviderWarnings] = useState([]);
   const [serviceUnavailable, setServiceUnavailable] = useState(false);
+  const [allProvidersFailed, setAllProvidersFailed] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState(null);
   const [cursor, setCursorState] = useState(null);
   const [stopReason, setStopReason] = useState(null);
@@ -137,17 +139,33 @@ export function usePaginatedFeed({
 
       let result;
       try {
-        result = await fetchPage(targetPage, { cursor: requestCursor, replace });
+        result = await fetchPage(targetPage, {
+          cursor: requestCursor,
+          replace,
+        });
       } catch (error) {
         if (seq === requestSeqRef.current && !isStale?.()) {
           if (manageLoading) {
             setLoading(false);
             setLoadingMore(false);
           }
-          if (error?.cursorError) setCursorError(error.cursorError);
+          // Expired / KV-unavailable cursor (code, 410, or 503 on
+          // a cursor request): the stored token is dead. Clear it
+          // and end the walk explicitly — the footer offers
+          // refresh/restart, never a retry replaying the token.
+          const thrownCursorError = cursorErrorFromError(error, {
+            hadCursor: Boolean(requestCursor),
+          });
+          if (thrownCursorError) {
+            setCursor(null);
+            setCursorError(thrownCursorError);
+            setHasMore(false);
+            setWarning(thrownCursorError.message);
+            if (!replace) setLoadMoreError(thrownCursorError.message);
+          }
           if (replace) {
             setFetchFailed(true);
-          } else {
+          } else if (!thrownCursorError) {
             // Preserve items/page/hasMore/cursor: retry must
             // request this same failed continuation, not skip it.
             setLoadMoreError(
@@ -178,6 +196,12 @@ export function usePaginatedFeed({
         cursor: extractCursor(result),
         stopReason: extractStopReason(result),
         cursorError: result.cursorError ?? extractCursorError(result),
+        allProvidersFailed: Boolean(
+          result.allProvidersFailed ?? result.meta?.allProvidersFailed,
+        ),
+        serviceUnavailable: Boolean(
+          result.serviceUnavailable ?? result.meta?.serviceUnavailable,
+        ),
       });
       const resultItems = Array.isArray(result.items) ? result.items : [];
       // Empty budget/deadline append (WS29): an empty page carrying
@@ -186,9 +210,20 @@ export function usePaginatedFeed({
       // instead of preserving the old cursor and retrying the same
       // empty page forever. Same cursor back = no progress: pause
       // explicitly rather than loop.
+      // Complete failure (all providers failed / service down) is
+      // never empty-page progress, even with a cursor/hasMore: the
+      // append fails in place and the footer retries the same
+      // page+cursor instead of advancing past an unanswered page.
+      const completeFailure = Boolean(
+        result.allProvidersFailed ||
+          result.meta?.allProvidersFailed ||
+          result.serviceUnavailable ||
+          result.meta?.serviceUnavailable,
+      );
       const continuableEmptyAppend =
         !replace &&
         resultItems.length === 0 &&
+        !completeFailure &&
         !continuation.cursorError &&
         !continuation.terminal &&
         Boolean(
@@ -207,10 +242,26 @@ export function usePaginatedFeed({
         replace,
         continuation,
         continuableEmptyAppend,
+        completeFailure,
         cursorError: continuation.cursorError,
         cachePartial: Boolean(result.cachePartial),
       });
-      if (!failedAppend) {
+      if (continuation.cursorError) {
+        // Dead cursor (too large / expired / KV unavailable): end
+        // the walk explicitly regardless of onResult skipping the
+        // default update (Photographer fetch-failed appends return
+        // false — without this the footer kept offering Load More
+        // and replayed the dead token forever). Grid/page stay;
+        // screens offer refresh/restart from the cursorError state.
+        setCursor(null);
+        setStopReason(continuation.stopReason);
+        setCursorError(continuation.cursorError);
+        setHasMore(false);
+        if (!replace) {
+          setWarning(continuation.cursorError.message);
+          setLoadMoreError(continuation.cursorError.message);
+        }
+      } else if (!failedAppend) {
         // Store the fresh continuation (null when exhausted /
         // depth-limited / offline / no cursor issued). Runs even
         // when onResult skipped the default update, so a
@@ -233,13 +284,68 @@ export function usePaginatedFeed({
         setCursorError(continuation.cursorError);
       }
       if (applyDefault !== false) {
-        setPartial(Boolean(result.partial));
-        setCached(Boolean(result.cached ?? result.meta?.cached));
-        setCachePartial(
-          Boolean(result.cachePartial ?? result.meta?.cachePartial),
-        );
-        setProviderWarnings(result.providerWarnings || []);
-        setServiceUnavailable(Boolean(result.serviceUnavailable));
+        if (!failedAppend) {
+          // Cache/partial flags describe the whole loaded feed, not
+          // just the last page: a partial/cached-partial first page
+          // followed by a complete append is still an incomplete
+          // feed, so appends OR the flags in (replace resets them).
+          // A failed append preserves the loaded feed's flags exactly
+          // (handled by skipping this block) instead of letting the
+          // failed page rewrite them. Explicit cachePartial implies
+          // cached+partial, whichever surface spelled it.
+          const resultCachePartial = Boolean(
+            result.cachePartial || result.meta?.cachePartial,
+          );
+          const resultPartial = Boolean(
+            result.partial || result.meta?.partial || resultCachePartial,
+          );
+          const resultCached = Boolean(
+            result.cached || result.meta?.cached || resultCachePartial,
+          );
+          const resultAllFailed = Boolean(
+            result.allProvidersFailed || result.meta?.allProvidersFailed,
+          );
+          const resultServiceUnavailable = Boolean(
+            result.serviceUnavailable || result.meta?.serviceUnavailable,
+          );
+          if (replace) {
+            setPartial(resultPartial);
+            setCached(resultCached);
+            setCachePartial(
+              resultCachePartial || (resultCached && resultPartial),
+            );
+            setProviderWarnings(result.providerWarnings || []);
+            setServiceUnavailable(resultServiceUnavailable);
+            setAllProvidersFailed(resultAllFailed);
+          } else {
+            setPartial(prev => prev || resultPartial);
+            setCached(prev => prev || resultCached);
+            setCachePartial(
+              prev =>
+                prev || resultCachePartial || (resultCached && resultPartial),
+            );
+            setProviderWarnings(prev => {
+              const merged = [...prev];
+              for (const providerWarning of result.providerWarnings || []) {
+                if (
+                  !merged.some(
+                    w =>
+                      w?.provider === providerWarning?.provider &&
+                      w?.message === providerWarning?.message,
+                  )
+                ) {
+                  merged.push(providerWarning);
+                }
+              }
+              return merged;
+            });
+            setServiceUnavailable(
+              prev =>
+                resultServiceUnavailable || (prev && resultItems.length === 0),
+            );
+            setAllProvidersFailed(prev => prev || resultAllFailed);
+          }
+        }
         if (continuableEmptyAppend && !emptyAppendNoProgress) {
           // Advance: keep the loaded grid, move page + cursor to
           // the new continuation, stay continuable. Pause after a
@@ -285,48 +391,43 @@ export function usePaginatedFeed({
           // Failed append (including partial-empty): keep the loaded
           // grid and last successful page/hasMore exactly as they
           // were, and expose an inline footer retry for targetPage.
-          setLoadMoreError(
-            result.warning || 'Could not load more wallpapers.',
-          );
+          setLoadMoreError(result.warning || 'Could not load more wallpapers.');
           setFetchFailed(false);
           setWarning(null);
         } else {
-        setLoadMoreError(null);
-        setIsOfflineFallback(Boolean(result.isOfflineFallback));
-        setFetchFailed(Boolean(result.fetchFailed));
-        setWarning(result.warning || null);
-        setItems(prev => {
-          if (replace) {
-            return dedupeById(result.items);
-          }
-          return [
-            ...prev,
-            ...dedupeById(
-              result.items,
-              new Set(prev.map(item => item.id)),
-            ),
-          ];
-        });
-        setPage(
-          optionsRef.current.pageFor
-            ? optionsRef.current.pageFor(result, targetPage)
-            : targetPage,
-        );
-        const customHasMore = optionsRef.current.resolveHasMoreFor
-          ? optionsRef.current.resolveHasMoreFor(result, targetPage)
-          : null;
-        setHasMore(
-          continuation.cursorError
-            ? false
-            : customHasMore === null
+          setLoadMoreError(null);
+          setIsOfflineFallback(Boolean(result.isOfflineFallback));
+          setFetchFailed(Boolean(result.fetchFailed));
+          setWarning(result.warning || null);
+          setItems(prev => {
+            if (replace) {
+              return dedupeById(result.items);
+            }
+            return [
+              ...prev,
+              ...dedupeById(result.items, new Set(prev.map(item => item.id))),
+            ];
+          });
+          setPage(
+            optionsRef.current.pageFor
+              ? optionsRef.current.pageFor(result, targetPage)
+              : targetPage,
+          );
+          const customHasMore = optionsRef.current.resolveHasMoreFor
+            ? optionsRef.current.resolveHasMoreFor(result, targetPage)
+            : null;
+          setHasMore(
+            continuation.cursorError
+              ? false
+              : customHasMore === null
               ? continuation.hasMore
               : // Live cursor wins over stale hasMore=false.
                 customHasMore || Boolean(continuation.cursor),
-        );
-        if (resultItems.length > 0 || replace) {
-          emptyAppendStreakRef.current = 0;
-          emptyAppendPausedRef.current = false;
-        }
+          );
+          if (resultItems.length > 0 || replace) {
+            emptyAppendStreakRef.current = 0;
+            emptyAppendPausedRef.current = false;
+          }
         }
       }
 
@@ -358,6 +459,7 @@ export function usePaginatedFeed({
     setPartial(false);
     setProviderWarnings([]);
     setServiceUnavailable(false);
+    setAllProvidersFailed(false);
     setCursor(null);
     setStopReason(null);
     setCursorError(null);
@@ -384,6 +486,9 @@ export function usePaginatedFeed({
     partial,
     providerWarnings,
     serviceUnavailable,
+    setServiceUnavailable,
+    allProvidersFailed,
+    setAllProvidersFailed,
     loadMoreError,
     setLoadMoreError,
     cursor,

@@ -79,14 +79,24 @@ export function VaultPanel() {
       });
       setManifest(result.manifest);
       await resyncAutomation(result.manifest);
+      // Complete failure is not progress: a sync where every
+      // download failed (or prunes failed) must not read as
+      // "Already up to date".
       const parts = [
         result.downloaded > 0
           ? `Downloaded ${result.downloaded}`
-          : 'Already up to date',
+          : result.failed.length > 0
+            ? 'Nothing downloaded'
+            : 'Already up to date',
       ];
       if (result.pruned > 0) parts.push(`removed ${result.pruned} stale`);
       if (result.failed.length > 0) {
         parts.push(`${result.failed.length} failed — check connection and retry`);
+      }
+      if (result.pruneFailed > 0) {
+        parts.push(
+          `${result.pruneFailed} stale could not be removed — tap update to retry`,
+        );
       }
       setMessage(`${parts.join(' · ')}.`);
     } catch (error) {
@@ -160,7 +170,7 @@ export function VaultPanel() {
         }
         variant="glass"
         loading={busy}
-        disabled={!isReady || favoriteWallpapers.length === 0}
+        disabled={busy || !isReady || favoriteWallpapers.length === 0}
         leftIcon={<CloudDownload size={16} color={theme.colors.text} />}
         onPress={handleSync}
         accessibilityLabel="Download favourites for offline use"

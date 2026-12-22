@@ -46,6 +46,42 @@ function notifyVaultManifest(manifest) {
   });
 }
 
+/**
+ * Normalize the native clearVault structured result (WS37):
+ *   { deleted: [path...], failed: [{ path, error }...],
+ *     deletedCount, failedCount, complete }
+ * Returns null for legacy results (true / undefined / {}) so the
+ * caller falls back to listVault verification. Per-file failures
+ * matter even for companion files (.backup/.quarantine) that
+ * listVault never lists: a surviving backup can resurrect a
+ * cleared entry on the next recovery pass.
+ */
+export function normalizeNativeClearResult(result) {
+  if (!result || typeof result !== 'object') return null;
+  if (!Array.isArray(result.deleted) && !Array.isArray(result.failed)) {
+    return null;
+  }
+  const pathOf = value =>
+    typeof value === 'string'
+      ? value
+      : value && typeof value.path === 'string'
+      ? value.path
+      : null;
+  const deleted = (result.deleted || []).map(pathOf).filter(Boolean);
+  const failed = [];
+  for (const value of result.failed || []) {
+    const path = pathOf(value);
+    if (!path) continue;
+    failed.push({
+      path,
+      message:
+        (value && (value.error || value.message)) ||
+        'Native delete failed for this file.',
+    });
+  }
+  return { deleted, failed, complete: failed.length === 0 };
+}
+
 // Factory for unit tests; default instance binds the storage module + native.
 export function createVaultService({
   storage,
@@ -57,6 +93,27 @@ export function createVaultService({
     platformOS === 'android' &&
     nativeModule &&
     typeof nativeModule.downloadToVault === 'function';
+
+  // Vault mutation queue (WS36): sync (download+prune), clear and
+  // manifest saves are multi-step read-modify-write sequences over
+  // storage + native files. Run concurrently they resurrect each
+  // other — a sync that started before a clear saves its manifest
+  // (and files) back after the clear, a prune racing a download of
+  // the same id revives a deleted entry. Every public operation
+  // therefore runs strictly one-at-a-time, in call order; a
+  // rejected operation never blocks the queue. Internal steps call
+  // the *Internal functions directly (no re-queue, no deadlock);
+  // callbacks (onProgress, manifest listeners) must not await a
+  // queued vault operation from inside a running one.
+  let operationChain = Promise.resolve();
+  function enqueueVaultOperation(operation) {
+    const run = operationChain.then(() => operation());
+    operationChain = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
 
   function transientStorageError() {
     const error = new Error(
@@ -138,11 +195,11 @@ export function createVaultService({
     };
   }
 
-  async function loadManifest() {
+  async function loadManifestInternal() {
     return (await loadInternal()).manifest;
   }
 
-  async function loadTombstones() {
+  async function loadTombstonesInternal() {
     return (await loadInternal()).tombstones;
   }
 
@@ -217,7 +274,7 @@ export function createVaultService({
     }
   }
 
-  async function saveManifest(manifest) {
+  async function saveManifestInternal(manifest) {
     const internal = await loadInternal();
     assertWritable(internal);
     const normalized = normalizeVaultManifest(manifest);
@@ -256,7 +313,10 @@ export function createVaultService({
   // Download every favourite not already in the vault, prune files for
   // items no longer favourited. Per-item failures are collected, never
   // abort the batch. onProgress({done,total}) after each attempt.
-  async function syncVault(favoriteWallpapers = [], { onProgress } = {}) {
+  async function syncVaultInternal(
+    favoriteWallpapers = [],
+    { onProgress } = {},
+  ) {
     if (!nativeReady()) {
       throw new Error(
         'Native WallSyncWallpaper module is not linked. Rebuild the Android app.',
@@ -271,7 +331,7 @@ export function createVaultService({
     let nativeFiles = null;
     if (typeof nativeModule.listVault === 'function') {
       try {
-          const listed = await nativeModule.listVault();
+        const listed = await nativeModule.listVault();
         nativeFiles = Array.isArray(listed) ? listed : null;
       } catch {
         nativeFiles = null; // unknown, not empty: trust the manifest
@@ -347,7 +407,10 @@ export function createVaultService({
         };
         downloaded += 1;
       } catch (error) {
-        failed.push({ id: item.id, message: error?.message || 'Download failed' });
+        failed.push({
+          id: item.id,
+          message: error?.message || 'Download failed',
+        });
       }
       if (onProgress) onProgress({ done: i + 1, total });
     }
@@ -392,7 +455,7 @@ export function createVaultService({
         tombstonesBeforePrune,
       );
     }
-    const saved = await saveManifest(next);
+    const saved = await saveManifestInternal(next);
     return {
       manifest: saved,
       downloaded,
@@ -405,18 +468,24 @@ export function createVaultService({
   }
 
   /**
-   * Clear with partial-failure semantics (WS30). Native clearVault
-   * ignores per-file delete() results, so success is verified via
-   * listVault and remaining files get individual delete attempts.
-   * Whatever still remains is reported as a retryable partial
-   * failure (error.code VAULT_CLEAR_PARTIAL, error.manifest =
-   * remaining entries, error.failures) with manifest + tombstones
-   * left consistent: cleared entries stay tombstoned, remaining
-   * entries have their tombstones rolled back and stay in the
-   * manifest, so the panel still shows them and Clear can retry.
-   * Full success resolves {} exactly as before.
+   * Clear with partial-failure semantics (WS30/WS37). Native
+   * clearVault returns a structured per-file result
+   * ({deleted, failed:[{path,error}]}); legacy builds return
+   * true/undefined, so success is still verified via listVault
+   * either way and whatever remains (listed mains plus structured
+   * failures, including .backup companions listVault never lists)
+   * gets individual delete attempts. Whatever still remains is
+   * reported as a retryable partial failure (error.code
+   * VAULT_CLEAR_PARTIAL, error.manifest = remaining entries,
+   * error.failures = per-file deleted/failed detail) with
+   * manifest + tombstones left consistent: cleared entries stay
+   * tombstoned, remaining entries have their tombstones rolled
+   * back and stay in the manifest, so the panel still shows them
+   * and Clear can retry. Full success resolves {} exactly as
+   * before. Runs inside the vault operation queue, so a sync
+   * download/prune can never interleave and resurrect entries.
    */
-  async function clearVault() {
+  async function clearVaultInternal() {
     const internal = await loadInternal();
     assertWritable(internal);
     const entries = Object.values(internal.rawManifest);
@@ -426,17 +495,34 @@ export function createVaultService({
     // manifest entries would resurrect on recovery.
     await journalDeletions(entries, internal);
 
-    const failures = [];
+    const failureByPath = new Map();
+    const noteFailure = (path, message) => {
+      if (!path) return;
+      const entry = entries.find(e => e.path === path);
+      failureByPath.set(path, {
+        id: entry?.id || null,
+        path,
+        message: message || 'Delete failed',
+      });
+    };
     let nativeClearError = null;
+    let structured = null;
     const canNativeClear =
       platformOS === 'android' &&
       nativeModule &&
       typeof nativeModule.clearVault === 'function';
     if (canNativeClear) {
       try {
-        await nativeModule.clearVault();
+        structured = normalizeNativeClearResult(
+          await nativeModule.clearVault(),
+        );
       } catch (error) {
         nativeClearError = error;
+      }
+    }
+    if (structured) {
+      for (const failure of structured.failed) {
+        noteFailure(failure.path, failure.message);
       }
     }
 
@@ -458,28 +544,31 @@ export function createVaultService({
         remainingPaths = null;
       }
     }
-    if (remainingPaths === null) {
+    if (remainingPaths === null && !structured) {
       // No native module at all (non-native/test surface): the
       // manifest is the only layer, clear it as before. A present
       // but broken/unavailable native clear is partial, below.
-      if (nativeModule && (!canNativeClear || nativeClearError)) {
-        for (const entry of entries) {
-          failures.push({
-            id: entry.id,
-            path: entry.path,
-            message:
-              nativeClearError?.message ||
-              'Native vault clear is unavailable on this device.',
-          });
-        }
-      }
       // Native clear succeeded but listing is unavailable: trust
       // the clear (previous behaviour), manifest empties below.
-    } else if (remainingPaths.length > 0) {
-      // Per-file retry for whatever native clear left behind
-      // (including files with no manifest entry).
-      for (const remainingPath of remainingPaths) {
-        const entry = entries.find(e => e.path === remainingPath);
+      if (nativeModule && (!canNativeClear || nativeClearError)) {
+        for (const entry of entries) {
+          noteFailure(
+            entry.path,
+            nativeClearError?.message ||
+              'Native vault clear is unavailable on this device.',
+          );
+        }
+      }
+    } else {
+      // Per-file retry for whatever native clear left behind:
+      // listed mains (including files with no manifest entry) and
+      // structured failures (including companions). A retry that
+      // succeeds clears that file's failure; one that fails keeps
+      // the structured/native reason.
+      const retryPaths = [
+        ...new Set([...(remainingPaths || []), ...failureByPath.keys()]),
+      ];
+      for (const remainingPath of retryPaths) {
         try {
           if (typeof nativeModule.deleteVaultEntry !== 'function') {
             throw new Error('deleteVaultEntry unavailable');
@@ -488,18 +577,18 @@ export function createVaultService({
           if (deleted === false) {
             throw new Error('Native delete returned false');
           }
+          failureByPath.delete(remainingPath);
         } catch (error) {
-          failures.push({
-            id: entry?.id || null,
-            path: remainingPath,
-            message: error?.message || 'Delete failed',
-          });
+          if (!failureByPath.has(remainingPath)) {
+            noteFailure(remainingPath, error?.message || 'Delete failed');
+          }
         }
       }
     }
+    const failures = [...failureByPath.values()];
 
     if (!failures.length) {
-      return saveManifest({});
+      return saveManifestInternal({});
     }
 
     const remainingEntries = entries.filter(entry =>
@@ -518,7 +607,7 @@ export function createVaultService({
     }
     let saved = remainingManifest;
     try {
-      saved = await saveManifest(remainingManifest);
+      saved = await saveManifestInternal(remainingManifest);
     } catch {
       // Manifest write failed too: tombstones already distinguish
       // cleared (journaled) from remaining (rolled back), and the
@@ -534,8 +623,20 @@ export function createVaultService({
     error.failures = failures;
     error.cleared = cleared;
     error.remaining = failures.length;
+    // Structured per-file detail from native, when it reported it.
+    error.deleted = structured ? structured.deleted : null;
     throw error;
   }
+
+  // Public surface: everything queued (reads too, so a load never
+  // observes a mid-clear/mid-sync manifest+tombstone pair).
+  const loadManifest = () => enqueueVaultOperation(loadManifestInternal);
+  const loadTombstones = () => enqueueVaultOperation(loadTombstonesInternal);
+  const saveManifest = manifest =>
+    enqueueVaultOperation(() => saveManifestInternal(manifest));
+  const syncVault = (favoriteWallpapers, options) =>
+    enqueueVaultOperation(() => syncVaultInternal(favoriteWallpapers, options));
+  const clearVault = () => enqueueVaultOperation(clearVaultInternal);
 
   return { loadManifest, loadTombstones, saveManifest, syncVault, clearVault };
 }

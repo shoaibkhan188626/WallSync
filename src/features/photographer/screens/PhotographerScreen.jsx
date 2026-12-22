@@ -89,14 +89,15 @@ export function PhotographerScreen({ route, navigation }) {
         setLoadMoreError(null);
       }
     },
-    onResult: (result, { replace, continuableEmptyAppend }) => {
+    onResult: (result, { replace, continuableEmptyAppend, completeFailure }) => {
       if (result.photographer) {
         setPhotographer(result.photographer);
       }
       if (continuableEmptyAppend) {
         // Empty budget/deadline append with a cursor: hook advances
-        // page+cursor; not an error, grid stays.
-        setPartial(Boolean(result.partial));
+        // page+cursor; not an error, grid stays. Partial is sticky
+        // across appends, exactly like the hook's flags.
+        setPartial(prev => prev || Boolean(result.partial));
         setError(null);
         setLoadMoreError(null);
         return true;
@@ -109,21 +110,36 @@ export function PhotographerScreen({ route, navigation }) {
           // alongside Retry instead of stranding at page 1. A live
           // cursor counts even when hasMore was left false.
           feed.setPage(result.page || 1);
+          // Complete failure is not progress: no Load More past a
+          // page nobody answered, Retry only. Partial-empty (some
+          // providers answered) keeps its continuation.
           feed.setHasMore(
-            !result.cursorError && Boolean(result.hasMore || result.cursor),
+            !result.cursorError &&
+              !completeFailure &&
+              Boolean(result.hasMore || result.cursor),
           );
-          feed.setCached(Boolean(result.cached));
+          feed.setCached(Boolean(result.cached || result.cachePartial));
           feed.setCachePartial(Boolean(result.cachePartial));
-          setPartial(Boolean(result.partial));
+          feed.setServiceUnavailable(Boolean(result.serviceUnavailable));
+          feed.setAllProvidersFailed(Boolean(result.allProvidersFailed));
+          setPartial(Boolean(result.partial || result.cachePartial));
           setError(result.warning || 'Could not load this creator.');
         } else {
+          // Failed append (incl. expired/KV cursor): loaded grid
+          // and its partial flag stay exactly as they were; the
+          // hook clears a dead cursor + sets cursorError so the
+          // footer offers refresh/restart, not a replay retry.
           setLoadMoreError(
             result.warning || 'Could not load more wallpapers.',
           );
         }
         return false;
       }
-      setPartial(Boolean(result.partial));
+      setPartial(prev =>
+        replace
+          ? Boolean(result.partial || result.cachePartial)
+          : prev || Boolean(result.partial || result.cachePartial),
+      );
       // A successful Load More after a partial-empty first page
       // clears the stale error card.
       setError(null);
@@ -141,12 +157,17 @@ export function PhotographerScreen({ route, navigation }) {
     stopReason,
     cursorError,
     cachePartial,
+    serviceUnavailable,
+    allProvidersFailed,
   } = feed;
   const footerError = loadMoreError || feed.loadMoreError;
   const canLoadMore =
     !cursorError &&
+    !(items.length === 0 && (serviceUnavailable || allProvidersFailed)) &&
     stopReason !== 'exhausted' &&
     stopReason !== 'cursor-too-large' &&
+    stopReason !== 'cursor-expired' &&
+    stopReason !== 'cursor-unavailable' &&
     (hasMore || Boolean(cursor)) &&
     page < FEED_MAX_PAGE;
 

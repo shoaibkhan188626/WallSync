@@ -18,6 +18,12 @@ import { MAX_PAGE } from './apiContract';
  *                   limit and server token storage was
  *                   unavailable; partial, hasMore false, explicit
  *                   cursorError state, never silent truncation.
+ *   'cursor-expired' — server-side (KV) continuation token is
+ *                   gone/expired; the stored cursor is dead and
+ *                   must be cleared, never replayed.
+ *   'cursor-unavailable' — cursor store (KV) unavailable (503);
+ *                   same explicit restart state, never a retry
+ *                   loop replaying a possibly-dead cursor.
  * The cursor is opaque: never parsed, only stored from a response
  * and sent back verbatim on the next load-more for the SAME
  * query/filter/category selection. Absent cursor (older backend)
@@ -29,11 +35,15 @@ export const STOP_REASONS = {
   DEADLINE: 'deadline',
   BUDGET: 'budget',
   CURSOR_TOO_LARGE: 'cursor-too-large',
+  CURSOR_EXPIRED: 'cursor-expired',
+  CURSOR_UNAVAILABLE: 'cursor-unavailable',
 };
 
 const TERMINAL_STOP_REASONS = new Set([
   STOP_REASONS.EXHAUSTED,
   STOP_REASONS.CURSOR_TOO_LARGE,
+  STOP_REASONS.CURSOR_EXPIRED,
+  STOP_REASONS.CURSOR_UNAVAILABLE,
 ]);
 // Cut-short pages that are partial by definition.
 const RETRYABLE_STOP_REASONS = new Set([
@@ -95,15 +105,21 @@ export function normalizeCursor(value) {
 }
 
 export function cursorErrorFromInspection(inspection) {
-  if (!inspection || inspection.status === 'valid' || inspection.status === 'absent') {
+  if (
+    !inspection ||
+    inspection.status === 'valid' ||
+    inspection.status === 'absent'
+  ) {
     return null;
   }
   return {
-    code: inspection.status === 'oversized' ? 'CURSOR_TOO_LARGE' : 'CURSOR_INVALID',
+    code:
+      inspection.status === 'oversized' ? 'CURSOR_TOO_LARGE' : 'CURSOR_INVALID',
     message: CURSOR_TOO_LARGE_MESSAGE,
     length: inspection.length || 0,
     maxLength: MAX_CURSOR_LENGTH,
     retryable: true,
+    restartRequired: true,
   };
 }
 
@@ -113,23 +129,96 @@ export const CURSOR_ERROR_MESSAGES = {
     'WallSync could not continue this feed because the continuation token was not valid for it. Refresh to start a fresh set — results already shown are unchanged.',
   CURSOR_EXPIRED:
     'WallSync could not continue this feed because the continuation token has expired. Refresh to start a fresh set — results already shown are unchanged.',
+  CURSOR_UNAVAILABLE:
+    'WallSync could not continue this feed because the continuation service is unavailable. Refresh to start a fresh set — results already shown are unchanged.',
 };
 
-/** Explicit cursorError for a backend error code, or null. */
-export function cursorErrorFromCode(code) {
+// Backend spellings for a dead/unusable continuation token. All of
+// these mean the same thing to the feed: clear the stored cursor
+// and offer an explicit restart (refresh from page 1), never a
+// Load-More retry that replays the same dead token forever.
+const CURSOR_ERROR_CODE_ALIASES = {
+  CURSOR_TOO_LARGE: 'CURSOR_TOO_LARGE',
+  CURSOR_OVERSIZED: 'CURSOR_TOO_LARGE',
+  INVALID_CURSOR: 'CURSOR_INVALID',
+  CURSOR_INVALID: 'CURSOR_INVALID',
+  CURSOR_MISMATCH: 'CURSOR_INVALID',
+  CURSOR_EXPIRED: 'CURSOR_EXPIRED',
+  EXPIRED_CURSOR: 'CURSOR_EXPIRED',
+  CURSOR_NOT_FOUND: 'CURSOR_EXPIRED',
+  CURSOR_MISSING: 'CURSOR_EXPIRED',
+  CURSOR_GONE: 'CURSOR_EXPIRED',
+  CURSOR_UNAVAILABLE: 'CURSOR_UNAVAILABLE',
+  CURSOR_STORE_UNAVAILABLE: 'CURSOR_UNAVAILABLE',
+  CURSOR_KV_UNAVAILABLE: 'CURSOR_UNAVAILABLE',
+  KV_UNAVAILABLE: 'CURSOR_UNAVAILABLE',
+  CURSOR_STORAGE_UNAVAILABLE: 'CURSOR_UNAVAILABLE',
+};
+
+// 503s that are explicitly about providers/the service as a whole,
+// not the cursor store: those stay ordinary retryable failures and
+// the cursor is preserved for the footer retry.
+const NON_CURSOR_503_CODES = new Set([
+  'ALL_PROVIDERS_FAILED',
+  'PROVIDERS_UNAVAILABLE',
+  'PROVIDER_UNAVAILABLE',
+  'SERVICE_UNAVAILABLE',
+  'UPSTREAM_UNAVAILABLE',
+  'UPSTREAM_ERROR',
+]);
+
+/**
+ * Explicit cursorError for a backend error code, or null.
+ * `status`/`hadCursor` cover the status-only shapes: 410 Gone on a
+ * cursor request is an expired token, and a 503 on a request that
+ * carried a cursor is treated as the cursor (KV) store being
+ * unavailable unless the code says it was the providers — either
+ * way the stored cursor is cleared and restart is explicit,
+ * instead of an unbounded replay loop against a dead token.
+ */
+export function cursorErrorFromCode(code, { status, hadCursor = false } = {}) {
   const normalized =
-    code === 'CURSOR_INVALID' ? 'INVALID_CURSOR' : code;
-  if (!CURSOR_ERROR_MESSAGES[normalized] && normalized !== 'INVALID_CURSOR') {
-    return null;
+    typeof code === 'string'
+      ? code
+          .trim()
+          .toUpperCase()
+          .replace(/[-\s]+/g, '_')
+      : '';
+  let finalCode = CURSOR_ERROR_CODE_ALIASES[normalized] || null;
+  if (!finalCode && hadCursor && Number(status) === 410) {
+    finalCode = 'CURSOR_EXPIRED';
   }
-  const finalCode = normalized === 'INVALID_CURSOR' ? 'CURSOR_INVALID' : normalized;
+  if (
+    !finalCode &&
+    hadCursor &&
+    Number(status) === 503 &&
+    !NON_CURSOR_503_CODES.has(normalized)
+  ) {
+    finalCode = 'CURSOR_UNAVAILABLE';
+  }
+  if (!finalCode) return null;
   return {
     code: finalCode,
     message: CURSOR_ERROR_MESSAGES[finalCode],
     length: 0,
     maxLength: MAX_CURSOR_LENGTH,
     retryable: true,
+    // Restart (refresh from page 1) is the only honest retry: the
+    // stored cursor is cleared, Load More must not replay it.
+    restartRequired: true,
   };
+}
+
+/** CursorError for a thrown/API error object, or null. */
+export function cursorErrorFromError(error, { hadCursor = false } = {}) {
+  if (!error || typeof error !== 'object') return null;
+  if (error.cursorError) {
+    return normalizeCursorError(error.cursorError) || error.cursorError;
+  }
+  return cursorErrorFromCode(error.code, {
+    status: error.status,
+    hadCursor,
+  });
 }
 
 function normalizeCursorError(value) {
@@ -222,6 +311,37 @@ export function normalizeStopReason(value) {
   if (reason === 'cursor-too-large' || reason === 'cursor-toolarge') {
     return STOP_REASONS.CURSOR_TOO_LARGE;
   }
+  if (
+    reason === 'cursor-expired' ||
+    reason === 'expired-cursor' ||
+    reason === 'cursor-not-found' ||
+    reason === 'cursor-gone'
+  ) {
+    return STOP_REASONS.CURSOR_EXPIRED;
+  }
+  if (
+    reason === 'cursor-unavailable' ||
+    reason === 'cursor-store-unavailable' ||
+    reason === 'cursor-kv-unavailable' ||
+    reason === 'kv-unavailable'
+  ) {
+    return STOP_REASONS.CURSOR_UNAVAILABLE;
+  }
+  return null;
+}
+
+/** Explicit cursorError implied by a terminal cursor stopReason. */
+export function cursorErrorForStopReason(stopReason) {
+  const reason = normalizeStopReason(stopReason);
+  if (reason === STOP_REASONS.CURSOR_TOO_LARGE) {
+    return cursorErrorFromCode('CURSOR_TOO_LARGE');
+  }
+  if (reason === STOP_REASONS.CURSOR_EXPIRED) {
+    return cursorErrorFromCode('CURSOR_EXPIRED');
+  }
+  if (reason === STOP_REASONS.CURSOR_UNAVAILABLE) {
+    return cursorErrorFromCode('CURSOR_UNAVAILABLE');
+  }
   return null;
 }
 
@@ -257,8 +377,19 @@ export function resolveHasMore({
   cursor,
   stopReason,
   cursorError,
+  allProvidersFailed = false,
+  serviceUnavailable = false,
 }) {
   if (isOfflineFallback) return false;
+  // Complete failure (every provider failed / service down) with
+  // no items is not progress: Load More would skip past a page
+  // nobody answered. Retry of the same page/selection is the only
+  // affordance; a partial-empty page (some providers answered)
+  // keeps its continuation below.
+  const completeFailure = Boolean(allProvidersFailed || serviceUnavailable);
+  if (completeFailure && (!Array.isArray(items) || items.length === 0)) {
+    return false;
+  }
   if (Number(page) >= MAX_PAGE) return false;
   const reason = normalizeStopReason(stopReason) ?? extractStopReason({ meta });
   // Terminal stop reasons win over every other signal, including a
@@ -292,7 +423,9 @@ export function resolveHasMore({
   // at 8 with hasMore=false and no way to continue. Allow the
   // next page; a failed/empty append surfaces the inline retry
   // instead of auto-looping (see usePaginatedFeed).
-  if (partial && Array.isArray(items) && items.length > 0) return true;
+  if (partial && !completeFailure && Array.isArray(items) && items.length > 0) {
+    return true;
+  }
   if (meta && typeof meta.hasMore === 'boolean') return meta.hasMore;
   return Array.isArray(items) && items.length >= pageSize;
 }
@@ -313,19 +446,20 @@ export function resolveFeedContinuation({
   cursor,
   stopReason,
   cursorError,
+  allProvidersFailed = false,
+  serviceUnavailable = false,
 } = {}) {
   const reason = normalizeStopReason(stopReason) ?? extractStopReason({ meta });
   const extracted = extractCursorResult({ meta });
   const validCursor = normalizeCursor(cursor) ?? extracted.cursor;
-  const explicitCursorError =
-    reason === STOP_REASONS.CURSOR_TOO_LARGE
-      ? normalizeCursorError(cursorError) ??
-        cursorErrorFromCode('CURSOR_TOO_LARGE')
-      : validCursor
-        ? null
-        : normalizeCursorError(cursorError) ??
-          cursorErrorFromInspection(inspectCursor(cursor)) ??
-          extracted.cursorError;
+  const stopCursorError = cursorErrorForStopReason(reason);
+  const explicitCursorError = stopCursorError
+    ? normalizeCursorError(cursorError) ?? stopCursorError
+    : validCursor
+    ? null
+    : normalizeCursorError(cursorError) ??
+      cursorErrorFromInspection(inspectCursor(cursor)) ??
+      extracted.cursorError;
   const hasMore = resolveHasMore({
     meta,
     items,
@@ -336,6 +470,8 @@ export function resolveFeedContinuation({
     cursor: validCursor,
     stopReason: reason,
     cursorError: explicitCursorError,
+    allProvidersFailed,
+    serviceUnavailable,
   });
   return {
     hasMore,

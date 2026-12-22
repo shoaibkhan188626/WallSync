@@ -398,6 +398,22 @@ internal object WallpaperEngine {
     val mimeType: String, val width: Int, val height: Int
   )
 
+  /** One file native clear could not delete, with the reason. */
+  data class VaultClearFailure(val path: String, val error: String)
+
+  /**
+   * Structured native clear result (WS37): every file attempted,
+   * split into deleted vs failed, so JS never has to guess from a
+   * bare true whether companions (.backup/.quarantine, invisible
+   * to listVault) survived to resurrect a cleared entry.
+   */
+  data class VaultClearResult(
+    val deleted: List<String>,
+    val failed: List<VaultClearFailure>
+  ) {
+    val complete: Boolean get() = failed.isEmpty()
+  }
+
   private fun vaultDir(context: Context): File =
     File(context.filesDir, "vault").apply { mkdirs() }
 
@@ -826,12 +842,39 @@ internal object WallpaperEngine {
     }
   }
 
-  fun clearVault(context: Context) {
-    synchronized(vaultLock) {
+  fun clearVault(context: Context): VaultClearResult {
+    return synchronized(vaultLock) {
       val dir = File(context.filesDir, "vault")
       // Mains, .backup companions and scratch alike: a cleared
       // vault must have nothing left for recovery to resurrect.
-      dir.listFiles()?.forEach { it.delete() }
+      // Per-file results are reported, never swallowed: a failed
+      // companion delete is exactly how a cleared entry used to
+      // come back on the next recovery pass.
+      val deleted = mutableListOf<String>()
+      val failed = mutableListOf<VaultClearFailure>()
+      val files = dir.listFiles()?.toList() ?: emptyList()
+      for (file in files) {
+        try {
+          if (!file.exists() || file.delete()) {
+            deleted.add(file.absolutePath)
+          } else {
+            failed.add(
+              VaultClearFailure(
+                file.absolutePath,
+                "Native delete returned false."
+              )
+            )
+          }
+        } catch (e: Exception) {
+          failed.add(
+            VaultClearFailure(
+              file.absolutePath,
+              e.message ?: "Native delete failed."
+            )
+          )
+        }
+      }
+      VaultClearResult(deleted, failed)
     }
   }
 

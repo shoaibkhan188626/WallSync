@@ -145,7 +145,10 @@ describe('providersAttempted/providersFailed array contract', () => {
     expect(r.serviceUnavailable).toBe(true);
     expect(r.meta.hasMore).toBe(true);
     expect(emptyState(r).kind).toBe('service-unavailable');
-    expect(emptyState(r).showLoadMore).toBe(true);
+    // WS34: complete failure is not progress — backend hasMore is
+    // preserved in meta, but Load More past an unanswered page is
+    // not offered; Retry only.
+    expect(emptyState(r).showLoadMore).toBe(false);
   });
 
   test('T08 arrays some failed: partial-empty, not service-unavailable', async () => {
