@@ -797,8 +797,52 @@ export function createVaultService({
     const failures = [...failureByPath.values()];
 
     if (!failures.length) {
-      await saveCleanup([]);
-      return saveManifestInternal({});
+      // WS56: clearing the journal is itself a journal write and
+      // can fail after deletion proved complete. Letting that raw
+      // storage error escape skipped the manifest commit and left
+      // the panel (which only reacts to coded errors) showing the
+      // deleted entries with no cleanupPending. Commit the empty
+      // manifest regardless, then surface the stale candidate
+      // journal as a coded, retryable partial — the retry deletes
+      // already-missing paths as no-ops and clears the journal.
+      // With no candidates the on-disk journal is already empty,
+      // so a failed clear of it is a no-op success.
+      let cleanupJournalError = null;
+      try {
+        await saveCleanup([]);
+      } catch (journalError) {
+        cleanupJournalError = journalError;
+      }
+      let saved = {};
+      try {
+        saved = await saveManifestInternal({});
+      } catch (manifestError) {
+        if (!cleanupJournalError) throw manifestError;
+        // Tombstones already make the visible manifest empty; the
+        // partial below still reports the true state.
+      }
+      if (cleanupJournalError && candidatesByPath.size) {
+        const pending = [...candidatesByPath.values()];
+        const error = new Error(
+          'Vault files were deleted, but the cleanup list could not ' +
+            'be cleared, so the leftover-file reminder may reappear. ' +
+            'Tap Retry vault cleanup to finish.',
+        );
+        error.code = 'VAULT_CLEAR_PARTIAL';
+        error.retryable = true;
+        error.manifest = saved;
+        error.failures = [];
+        error.cleanupPending = pending;
+        error.cleanupJournalPersisted = false;
+        error.cleanupJournalError = cleanupJournalError?.message || null;
+        error.cleared = entries.length;
+        error.remaining = pending.length;
+        error.deleted = structured ? structured.deleted : null;
+        error.unverified = false;
+        error.enumerationError = null;
+        throw error;
+      }
+      return saved;
     }
 
     const remainingEntries = entries.filter(entry =>

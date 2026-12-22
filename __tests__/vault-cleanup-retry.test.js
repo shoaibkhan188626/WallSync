@@ -261,6 +261,69 @@ describe('WS47 vault cleanup retry', () => {
     });
   });
 
+  test('WS56: saveCleanup([]) failure after a proven-complete clear still commits the empty manifest and surfaces a coded retry', async () => {
+    const base = fakeStorage({
+      [VAULT_MANIFEST_KEY]: envelope({ a: entry('a') }),
+    });
+    // Allow the write-ahead candidate journal (backup + primary),
+    // then fail every later cleanup-journal write: the success-path
+    // saveCleanup([]) cannot clear the journal even though native
+    // deletion proved complete.
+    let cleanupWrites = 0;
+    let failCleanupAfter = 2;
+    const storage = {
+      map: base.map,
+      getItem: base.getItem,
+      setItem: async (k, v) => {
+        if (k === VAULT_CLEANUP_KEY || k === VAULT_CLEANUP_BACKUP_KEY) {
+          cleanupWrites += 1;
+          if (cleanupWrites > failCleanupAfter) {
+            throw new Error('storage down');
+          }
+        }
+        return base.setItem(k, v);
+      },
+    };
+    const nativeModule = {
+      downloadToVault: async () => ({}),
+      clearVault: async () => ({
+        deleted: ['/data/vault/a.jpg', '/data/vault/a.jpg.backup'],
+        failed: [],
+        complete: true,
+      }),
+      listVault: async () => [],
+      deleteVaultEntry: async () => true,
+    };
+    const svc = createVaultService({ storage, nativeModule });
+    const error = await svc.clearVault().catch(e => e);
+    // Not a raw storage error: the panel only reacts to coded
+    // errors, so an uncoded throw left it showing the deleted
+    // entry with no cleanupPending and no explanation.
+    expect(error.code).toBe('VAULT_CLEAR_PARTIAL');
+    expect(error.cleanupJournalPersisted).toBe(false);
+    expect(error.manifest).toEqual({});
+    expect(error.cleanupPending.map(f => f.path)).toEqual([
+      '/data/vault/a.jpg',
+    ]);
+    expect(error.message).toMatch(/Retry vault cleanup/);
+    // The proven deletion is committed, not held hostage by the
+    // journal-clear failure.
+    expect(JSON.parse(base.map.get(VAULT_MANIFEST_KEY)).data).toEqual({});
+
+    // Simulated restart: empty manifest, candidate journal still
+    // visible so the retry button survives.
+    const restarted = createVaultService({ storage, nativeModule });
+    await expect(restarted.loadManifest()).resolves.toEqual({});
+    await expect(restarted.loadCleanup()).resolves.toMatchObject([
+      { path: '/data/vault/a.jpg' },
+    ]);
+
+    // Storage recovers: retry finishes and clears the journal.
+    failCleanupAfter = Infinity;
+    await expect(restarted.clearVault()).resolves.toEqual({});
+    await expect(restarted.loadCleanup()).resolves.toEqual([]);
+  });
+
   test('panel renders retry from cleanupPending even when stats.count is 0', () => {
     const panel = fs.readFileSync(
       path.join(
