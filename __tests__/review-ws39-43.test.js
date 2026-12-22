@@ -23,11 +23,15 @@ import { cursorErrorFromCode } from '../src/utils/pagination';
 import { ThemeProvider } from '../src/app/providers/ThemeProvider';
 import { FavoritesProvider } from '../src/app/providers/FavoritesProvider';
 import { VaultPanel } from '../src/features/vault/components/VaultPanel';
-import { loadVaultManifest } from '../src/services/vaultService';
+import {
+  loadVaultCleanup,
+  loadVaultManifest,
+} from '../src/services/vaultService';
 
 jest.mock('../src/services/apiClient', () => ({ apiRequest: jest.fn() }));
 jest.mock('../src/services/vaultService', () => ({
   loadVaultManifest: jest.fn(),
+  loadVaultCleanup: jest.fn(async () => []),
   syncVault: jest.fn(),
   clearVault: jest.fn(),
 }));
@@ -271,7 +275,11 @@ describe('WS43 refresh signal', () => {
 });
 
 describe('WS42 vault unreadable', () => {
-  beforeEach(() => loadVaultManifest.mockReset());
+  beforeEach(() => {
+    loadVaultManifest.mockReset();
+    loadVaultCleanup.mockReset();
+    loadVaultCleanup.mockResolvedValue([]);
+  });
 
   async function renderVault() {
     let renderer;
@@ -318,6 +326,44 @@ describe('WS42 vault unreadable', () => {
     expect(
       texts(root).some(t => /favourites available offline/.test(t)),
     ).toBe(true);
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  test('WS53: cleanup journal load failure is unavailable + retry, not an empty journal; retry shows leftover', async () => {
+    const failure = new Error(
+      'Vault storage is temporarily unavailable — nothing was changed. Please retry.',
+    );
+    failure.code = 'VAULT_STORAGE_UNAVAILABLE';
+    loadVaultManifest.mockResolvedValue({});
+    loadVaultCleanup.mockRejectedValueOnce(failure);
+    loadVaultCleanup.mockResolvedValue([
+      { id: null, path: '/data/vault/a.jpg.backup', message: 'locked' },
+    ]);
+
+    const renderer = await renderVault();
+    const root = renderer.root;
+    // Not ready/empty: no stats line, no hidden-retry empty state.
+    expect(texts(root)).toContain('Offline vault unavailable');
+    expect(
+      texts(root).some(t => /favourites available offline/.test(t)),
+    ).toBe(false);
+    expect(texts(root)).not.toContain('Retry vault cleanup');
+
+    const retry = root
+      .findAllByProps({ accessibilityLabel: 'Retry loading offline vault' })
+      .find(node => node.props.onPress);
+    expect(retry).toBeTruthy();
+    await act(async () => {
+      retry.props.onPress();
+    });
+    expect(loadVaultCleanup).toHaveBeenCalledTimes(2);
+    expect(texts(root)).not.toContain('Offline vault unavailable');
+    expect(
+      texts(root).some(t => /1 leftover vault file/.test(t)),
+    ).toBe(true);
+    expect(texts(root)).toContain('Retry vault cleanup');
     await act(async () => {
       renderer.unmount();
     });

@@ -28,6 +28,59 @@ export const VAULT_MANIFEST_BACKUP_KEY = `${VAULT_MANIFEST_KEY}.backup`;
 // never resurrect a deleted entry. See utils/vault.js.
 export const VAULT_TOMBSTONES_KEY = `${VAULT_MANIFEST_KEY}.tombstones`;
 export const VAULT_TOMBSTONES_BACKUP_KEY = `${VAULT_TOMBSTONES_KEY}.backup`;
+// Unresolved-clear journal (WS47): per-file deletions that failed
+// during a clear — including companion .backup files with no
+// manifest entry — persisted (with .backup mirror) so the retry
+// survives an app restart. Without it, a companion-only failure
+// emptied the manifest, the panel hid its Clear button, and the
+// leftover file became unretryable.
+export const VAULT_CLEANUP_KEY = `${VAULT_MANIFEST_KEY}.cleanup`;
+export const VAULT_CLEANUP_BACKUP_KEY = `${VAULT_CLEANUP_KEY}.backup`;
+// Durable clear-pending marker (WS56/WS57): the cleanup journal
+// carries clearPending=true from BEFORE native deletion starts
+// until a proven-complete clear has committed the empty manifest
+// AND cleared the journal in BOTH copies. The failures list alone
+// was not durable enough: a journal-clear write that landed in
+// the .backup mirror but failed on the primary read back as an
+// empty journal (newer backup wins), and a clear starting from an
+// empty manifest wrote no journal at all, so a companion leftover
+// discovered by native clear had no marker if persisting the
+// exact failures then failed. loadCleanup surfaces a marker-only
+// journal as this synthetic entry so the panel retry survives a
+// restart; it is never a real file path and never stored.
+export const VAULT_CLEAR_PENDING_PATH = '__wallsync_vault_clear_pending__';
+export function vaultClearPendingEntry() {
+  return {
+    id: null,
+    path: VAULT_CLEAR_PENDING_PATH,
+    message: 'Vault cleanup pending',
+  };
+}
+
+export function normalizeVaultCleanup(value) {
+  const failures = Array.isArray(value?.failures) ? value.failures : [];
+  const normalizedFailures = failures
+    .filter(
+      failure =>
+        failure &&
+        typeof failure.path === 'string' &&
+        failure.path &&
+        failure.path !== VAULT_CLEAR_PENDING_PATH,
+    )
+    .map(failure => ({
+      id: failure.id || null,
+      path: failure.path,
+      message: failure.message || 'Delete failed',
+    }));
+  return {
+    failures: normalizedFailures,
+    // Legacy journals (WS47-WS53) have no flag: recorded failures
+    // are pending by definition.
+    clearPending:
+      value?.clearPending === true || normalizedFailures.length > 0,
+    updatedAt: value?.updatedAt || null,
+  };
+}
 
 // Tiny pub/sub so AutomationPanel's payload context picks up manifest
 // changes made from the vault panel without a remount.
@@ -189,6 +242,118 @@ export function createVaultService({
     return { value: {}, degraded: false };
   }
 
+  /**
+   * Cleanup journal pair (WS52). writePair writes the .backup
+   * mirror FIRST, so the backup is the commit point: if the
+   * primary write then fails, the backup holds the newer journal
+   * and must win over the stale-but-valid primary — preferring
+   * the primary (loadPair's rule) would silently drop unresolved
+   * companion files. Newer updatedAt wins; on a timestamp tie the
+   * backup wins too (same-millisecond saves: the backup was
+   * written by the later save, the primary may be its predecessor).
+   * A backup that cannot be read at all while a primary exists is
+   * ambiguous — it may hold a newer journal — so it is a
+   * transient failure (value null), never an empty journal (WS53).
+   */
+  async function loadCleanupPair() {
+    const primary = await readStoredJSONResult(
+      storage,
+      VAULT_CLEANUP_KEY,
+      {},
+      isPlainStoredObject,
+    );
+    const backup = await readStoredJSONResult(
+      storage,
+      VAULT_CLEANUP_BACKUP_KEY,
+      null,
+      isPlainStoredObject,
+    );
+    if (primary.status === 'ready' && backup.status === 'ready') {
+      const primaryCleanup = normalizeVaultCleanup(primary.value);
+      const backupCleanup = normalizeVaultCleanup(backup.value);
+      if (primaryCleanup.clearPending || backupCleanup.clearPending) {
+        // WS56/WS57: a pending marker in EITHER copy is durable.
+        // writePair writes the backup first, so clearing the
+        // journal can land an empty, newer backup while the
+        // primary still holds the pending journal (primary write
+        // failed) — newer-wins would read that as "no cleanup
+        // pending" and the retry would vanish after a restart.
+        // The marker only clears when BOTH copies say so, which
+        // requires the full journal-clear write to succeed.
+        // Failures union (superset retry: deleting an
+        // already-gone path is a native no-op).
+        const byPath = new Map();
+        for (const failure of primaryCleanup.failures) {
+          byPath.set(failure.path, failure);
+        }
+        for (const failure of backupCleanup.failures) {
+          byPath.set(failure.path, failure);
+        }
+        const merged = {
+          failures: [...byPath.values()],
+          clearPending: true,
+          updatedAt:
+            [primaryCleanup.updatedAt, backupCleanup.updatedAt]
+              .filter(Boolean)
+              .sort()
+              .pop() || null,
+        };
+        try {
+          await writeStoredJSON(
+            storage,
+            VAULT_CLEANUP_KEY,
+            merged,
+            isPlainStoredObject,
+          );
+        } catch {
+          // Either copy still carries the marker; next load merges.
+        }
+        return { value: merged, degraded: false };
+      }
+      const primaryAt = Date.parse(primary.value?.updatedAt || '');
+      const backupAt = Date.parse(backup.value?.updatedAt || '');
+      const backupWins =
+        Number.isFinite(backupAt) &&
+        (!Number.isFinite(primaryAt) || backupAt >= primaryAt);
+      if (!backupWins) return { value: primary.value, degraded: false };
+      try {
+        await writeStoredJSON(
+          storage,
+          VAULT_CLEANUP_KEY,
+          backup.value,
+          isPlainStoredObject,
+        );
+      } catch {
+        // The backup journal stands; the next save retries healing.
+      }
+      return { value: backup.value, degraded: false };
+    }
+    if (primary.status === 'ready') {
+      if (backup.status === 'failed') return { value: null, degraded: true };
+      return { value: primary.value, degraded: false };
+    }
+    if (backup.status === 'ready') {
+      if (primary.status === 'failed') {
+        return { value: backup.value, degraded: true };
+      }
+      try {
+        await writeStoredJSON(
+          storage,
+          VAULT_CLEANUP_KEY,
+          backup.value,
+          isPlainStoredObject,
+        );
+      } catch {
+        // In-memory recovery stands.
+      }
+      return { value: backup.value, degraded: false };
+    }
+    if (primary.status === 'failed' || backup.status === 'failed') {
+      return { value: null, degraded: true };
+    }
+    return { value: {}, degraded: false };
+  }
+
   async function loadInternal() {
     const manifestPair = await loadPair(
       VAULT_MANIFEST_KEY,
@@ -198,7 +363,12 @@ export function createVaultService({
       VAULT_TOMBSTONES_KEY,
       VAULT_TOMBSTONES_BACKUP_KEY,
     );
-    if (manifestPair.value === null || tombstonePair.value === null) {
+    const cleanupPair = await loadCleanupPair();
+    if (
+      manifestPair.value === null ||
+      tombstonePair.value === null ||
+      cleanupPair.value === null
+    ) {
       throw transientStorageError();
     }
     const rawManifest = normalizeVaultManifest(manifestPair.value);
@@ -209,7 +379,9 @@ export function createVaultService({
       // Tombstoned entries are deleted, whatever a stale
       // manifest/backup still claims.
       manifest: applyVaultTombstones(rawManifest, tombstones),
-      degraded: manifestPair.degraded || tombstonePair.degraded,
+      cleanup: normalizeVaultCleanup(cleanupPair.value),
+      degraded:
+        manifestPair.degraded || tombstonePair.degraded || cleanupPair.degraded,
     };
   }
 
@@ -244,6 +416,17 @@ export function createVaultService({
       VAULT_TOMBSTONES_BACKUP_KEY,
       normalized,
     );
+    return normalized;
+  }
+
+  async function saveCleanup(failures, clearPending) {
+    const normalized = normalizeVaultCleanup({
+      failures,
+      clearPending:
+        clearPending === undefined ? failures.length > 0 : clearPending,
+      updatedAt: now(),
+    });
+    await writePair(VAULT_CLEANUP_KEY, VAULT_CLEANUP_BACKUP_KEY, normalized);
     return normalized;
   }
 
@@ -508,8 +691,44 @@ export function createVaultService({
     assertWritable(internal);
     const entries = Object.values(internal.rawManifest);
     const tombstonesBefore = { ...internal.tombstones };
-    // Journal first: if storage is transiently down, abort with
-    // the files untouched rather than deleting copies whose
+    // Write-ahead cleanup journal (WS52): record every path this
+    // clear may leave unresolved — manifest entries plus leftovers
+    // journaled by an earlier clear — BEFORE anything is deleted
+    // or tombstoned. If persisting the exact failures afterwards
+    // fails, this candidate journal is what survives a restart and
+    // keeps the retry visible (a companion .backup failure with an
+    // emptied, tombstoned manifest would otherwise be invisible).
+    // If even the candidate journal cannot be persisted, abort
+    // with nothing changed rather than deleting unjournaled.
+    const candidatesByPath = new Map();
+    for (const failure of internal.cleanup.failures) {
+      candidatesByPath.set(failure.path, failure);
+    }
+    for (const entry of entries) {
+      if (entry.path && !candidatesByPath.has(entry.path)) {
+        candidatesByPath.set(entry.path, {
+          id: entry.id,
+          path: entry.path,
+          message: 'Vault cleanup pending',
+        });
+      }
+    }
+    // Always journal, even with zero candidates (WS57): native
+    // clear can discover companion leftovers no manifest entry
+    // knows about, and if persisting those exact failures later
+    // fails, this marker is the only durable trace that a clear
+    // is unfinished.
+    try {
+      await saveCleanup([...candidatesByPath.values()], true);
+    } catch (cause) {
+      const error = transientStorageError();
+      error.message =
+        'Vault cleanup could not be journaled, so nothing was deleted. Please retry.';
+      error.cause = cause;
+      throw error;
+    }
+    // Journal deletions: if storage is transiently down, abort
+    // with the files untouched rather than deleting copies whose
     // manifest entries would resurrect on recovery.
     await journalDeletions(entries, internal);
 
@@ -609,6 +828,10 @@ export function createVaultService({
       ...new Set([
         ...(remainingPaths || []),
         ...failureByPath.keys(),
+        // WS47: leftovers journaled by an earlier clear (possibly
+        // before an app restart) retry here even when the
+        // manifest is already empty.
+        ...internal.cleanup.failures.map(failure => failure.path),
         ...(remainingPaths === null
           ? entries
               .filter(entry => !provenDeletedPaths.has(entry.path))
@@ -648,10 +871,95 @@ export function createVaultService({
         }
       }
     }
+    // WS57: unverified deletion must not report success just
+    // because there is no known entry left to attach a failure
+    // to. An enumeration error means unknown orphan/companion
+    // files may remain even when every known entry is proven
+    // gone; a structured incomplete result with no explicit
+    // failures, a native clear that threw, and a legacy clear
+    // whose listing failed on an empty manifest likewise prove
+    // nothing about leftovers. Preserve the durable clearPending
+    // marker (synthetic failure below; saveCleanup keeps
+    // clearPending=true) and surface a retryable partial instead
+    // of clearing the journal on the success path. Explicit
+    // structured failures that per-file retry resolved, and
+    // legacy clears verified per-entry, remain proven success.
+    const clearUnverified = Boolean(
+      structured?.enumerationError ||
+        (structured &&
+          !structured.complete &&
+          structured.failed.length === 0) ||
+        nativeClearError ||
+        (!structured &&
+          remainingPaths === null &&
+          entries.length === 0 &&
+          nativeModule &&
+          platformOS === 'android'),
+    );
+    if (clearUnverified && !unverifiedReason) {
+      unverifiedReason =
+        nativeClearError?.message ||
+        listingError?.message ||
+        'Native vault clear could not be verified.';
+    }
+    if (clearUnverified && failureByPath.size === 0) {
+      noteFailure(VAULT_CLEAR_PENDING_PATH, unverifiedReason);
+    }
     const failures = [...failureByPath.values()];
 
     if (!failures.length) {
-      return saveManifestInternal({});
+      // WS56/WS57 ordering: commit the empty manifest BEFORE
+      // clearing the journal/marker. Clearing the journal first
+      // (or letting either write throw raw) left the panel —
+      // which only reacts to coded errors — showing deleted
+      // entries with no cleanupPending, and a restart could lose
+      // the retry entirely. Either failure now surfaces as a
+      // coded, retryable partial while the durable clearPending
+      // marker (written ahead above) keeps the retry visible
+      // after a restart; the retry deletes already-missing paths
+      // as native no-ops and finishes the bookkeeping.
+      const pending = candidatesByPath.size
+        ? [...candidatesByPath.values()]
+        : [vaultClearPendingEntry()];
+      const partialAfterCompleteClear = (message, cause, journalPersisted) => {
+        const error = new Error(message);
+        error.code = 'VAULT_CLEAR_PARTIAL';
+        error.retryable = true;
+        error.manifest = {};
+        error.failures = [];
+        error.cleanupPending = pending;
+        error.cleanupJournalPersisted = journalPersisted;
+        error.cleanupJournalError = cause?.message || null;
+        error.cleared = entries.length;
+        error.remaining = pending.length;
+        error.deleted = structured ? structured.deleted : null;
+        error.unverified = false;
+        error.enumerationError = null;
+        return error;
+      };
+      let saved;
+      try {
+        saved = await saveManifestInternal({});
+      } catch (manifestError) {
+        throw partialAfterCompleteClear(
+          'Vault files were deleted, but the empty vault list could ' +
+            'not be saved. Tap Retry vault cleanup to finish.',
+          manifestError,
+          true,
+        );
+      }
+      try {
+        await saveCleanup([], false);
+      } catch (journalError) {
+        throw partialAfterCompleteClear(
+          'Vault files were deleted, but the cleanup list could not ' +
+            'be cleared, so the leftover-file reminder may reappear. ' +
+            'Tap Retry vault cleanup to finish.',
+          journalError,
+          false,
+        );
+      }
+      return saved;
     }
 
     const remainingEntries = entries.filter(entry =>
@@ -668,27 +976,61 @@ export function createVaultService({
     for (const entry of remainingEntries) {
       remainingManifest[entry.id] = entry;
     }
-    let saved = remainingManifest;
+    // WS52 ordering: persist the exact unresolved journal BEFORE
+    // committing the (possibly empty) manifest. Committing first
+    // and swallowing a journal failure emptied the manifest and
+    // left a companion .backup invisible and unretryable after a
+    // restart. If the journal cannot be persisted, the manifest
+    // is left uncommitted and the failure is surfaced on the
+    // error; the write-ahead candidate journal above still keeps
+    // the retry visible after a restart.
+    let cleanupJournalPersisted = true;
+    let cleanupJournalError = null;
     try {
-      saved = await saveManifestInternal(remainingManifest);
-    } catch {
-      // Manifest write failed too: tombstones already distinguish
-      // cleared (journaled) from remaining (rolled back), and the
-      // partial error below still reports the true remainder.
+      await saveCleanup(failures, true);
+    } catch (journalError) {
+      cleanupJournalPersisted = false;
+      cleanupJournalError = journalError;
+    }
+    let saved = remainingManifest;
+    if (cleanupJournalPersisted) {
+      try {
+        saved = await saveManifestInternal(remainingManifest);
+      } catch {
+        // Manifest write failed too: the journal above (and the
+        // tombstones) already distinguish cleared from remaining,
+        // and the partial error below reports the true remainder.
+      }
     }
     const cleared = entries.length - remainingEntries.length;
+    const journalNote = cleanupJournalPersisted
+      ? ''
+      : ' The cleanup list could not be saved in full, so tap retry now' +
+        '; the pending cleanup is still recorded for after a restart.';
+    const unverifiedOnly =
+      failures.length === 1 &&
+      failures[0].path === VAULT_CLEAR_PENDING_PATH;
     const error = new Error(
-      `Vault partially cleared: ${cleared} removed, ${failures.length} could not be deleted. Tap Clear vault to retry the rest.`,
+      (unverifiedOnly
+        ? 'Vault clear could not be verified, so leftover files may ' +
+          'remain. Tap Retry vault cleanup to try again.'
+        : remainingEntries.length === 0
+        ? `Vault cleared, but ${failures.length} leftover file${failures.length === 1 ? '' : 's'} could not be deleted. Tap Retry vault cleanup to try again.`
+        : `Vault partially cleared: ${cleared} removed, ${failures.length} could not be deleted. Tap Clear vault to retry the rest.`) +
+        journalNote,
     );
     error.code = 'VAULT_CLEAR_PARTIAL';
     error.retryable = true;
     error.manifest = saved;
     error.failures = failures;
+    error.cleanupPending = failures;
+    error.cleanupJournalPersisted = cleanupJournalPersisted;
+    error.cleanupJournalError = cleanupJournalError?.message || null;
     error.cleared = cleared;
     error.remaining = failures.length;
     // Structured per-file detail from native, when it reported it.
     error.deleted = structured ? structured.deleted : null;
-    error.unverified = Boolean(unverifiedReason);
+    error.unverified = Boolean(clearUnverified || unverifiedReason);
     error.enumerationError = structured?.enumerationError || null;
     throw error;
   }
@@ -697,13 +1039,21 @@ export function createVaultService({
   // observes a mid-clear/mid-sync manifest+tombstone pair).
   const loadManifest = () => enqueueVaultOperation(loadManifestInternal);
   const loadTombstones = () => enqueueVaultOperation(loadTombstonesInternal);
+  const loadCleanup = () =>
+    enqueueVaultOperation(async () => {
+      const { cleanup } = await loadInternal();
+      if (cleanup.failures.length) return cleanup.failures;
+      // Marker-only journal (WS57): a clear is unfinished even
+      // though no exact leftover path was ever persisted.
+      return cleanup.clearPending ? [vaultClearPendingEntry()] : [];
+    });
   const saveManifest = manifest =>
     enqueueVaultOperation(() => saveManifestInternal(manifest));
   const syncVault = (favoriteWallpapers, options) =>
     enqueueVaultOperation(() => syncVaultInternal(favoriteWallpapers, options));
   const clearVault = () => enqueueVaultOperation(clearVaultInternal);
 
-  return { loadManifest, loadTombstones, saveManifest, syncVault, clearVault };
+  return { loadManifest, loadTombstones, loadCleanup, saveManifest, syncVault, clearVault };
 }
 
 const defaultService = createVaultService({
@@ -713,5 +1063,6 @@ const defaultService = createVaultService({
 });
 
 export const loadVaultManifest = defaultService.loadManifest;
+export const loadVaultCleanup = defaultService.loadCleanup;
 export const syncVault = defaultService.syncVault;
 export const clearVault = defaultService.clearVault;
