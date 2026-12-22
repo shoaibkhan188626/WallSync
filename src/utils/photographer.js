@@ -13,8 +13,11 @@
 //   'search'      no creator endpoint; results are a name search
 //   'unsupported' no in-app listing; external profile only (if any)
 import {
-  extractCursor,
+  STOP_REASONS,
+  cursorErrorFromCode,
+  extractCursorResult,
   extractStopReason,
+  isRetryableStopReason,
   isTerminalStopReason,
 } from './pagination';
 
@@ -145,9 +148,15 @@ export function normalizePhotographerResponse(payload, requested = {}) {
     20;
   const hasMoreRaw = feed.hasMore ?? meta.hasMore;
   const stopReason = extractStopReason(payload);
-  const cursor = isTerminalStopReason(stopReason)
-    ? null
-    : extractCursor(payload);
+  const extracted = extractCursorResult(payload);
+  const cursor = isTerminalStopReason(stopReason) ? null : extracted.cursor;
+  const cursorError =
+    stopReason === STOP_REASONS.CURSOR_TOO_LARGE
+      ? cursorErrorFromCode('CURSOR_TOO_LARGE')
+      : isTerminalStopReason(stopReason)
+        ? null
+        : extracted.cursorError;
+  const cached = Boolean(meta.cached || feed.cached || payload?.cached);
   const photographer =
     normalizePhotographerInfo(
       payload?.photographer || feed.photographer || meta.photographer,
@@ -161,17 +170,37 @@ export function normalizePhotographerResponse(payload, requested = {}) {
     pageSize,
     // Terminal stop reasons end the walk; a live cursor continues
     // it even on a short deadline/budget page.
-    hasMore: isTerminalStopReason(stopReason)
-      ? false
-      : cursor
-        ? true
-        : typeof hasMoreRaw === 'boolean'
-          ? hasMoreRaw
-          : items.length >= pageSize,
+    // Continuable via cursor exactly like Discover: a live cursor
+    // (incl. short server token) continues a short/empty budget or
+    // deadline page even when hasMore was left false; an oversized
+    // cursor with no token fallback is an explicit cursorError.
+    hasMore:
+      isTerminalStopReason(stopReason) || cursorError
+        ? false
+        : cursor
+          ? true
+          : typeof hasMoreRaw === 'boolean'
+            ? hasMoreRaw
+            : items.length >= pageSize,
     cursor,
     nextCursor: cursor,
+    cursorError,
+    cached,
     stopReason,
-    partial: Boolean(feed.partial ?? meta.partial),
+    partial: Boolean(
+      feed.partial ||
+        meta.partial ||
+        isRetryableStopReason(stopReason) ||
+        cursorError,
+    ),
+    cachePartial:
+      cached &&
+      Boolean(
+        feed.partial ||
+          meta.partial ||
+          isRetryableStopReason(stopReason) ||
+          cursorError,
+      ),
     photographer,
   };
 }

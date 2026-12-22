@@ -68,6 +68,9 @@ export function SearchScreen({ navigation }) {
     loadMoreError,
     cursor,
     stopReason,
+    cursorError,
+    cached,
+    cachePartial,
   } = feed;
   const { loadPage: feedLoadPage, clear: feedClear } = feed;
   const listRef = useRef(null);
@@ -238,6 +241,15 @@ export function SearchScreen({ navigation }) {
               {warning || 'Offline sample catalog — live catalog unavailable.'}
             </AppText>
           </View>
+          {(cachePartial || partial || cursorError) && (
+            <AppButton
+              title={cursorError ? 'Refresh search' : 'Retry for complete results'}
+              variant="glass"
+              size="sm"
+              onPress={() => runSearch({ targetPage: 1, replace: true })}
+              style={{ marginTop: theme.spacing.sm, alignSelf: 'flex-start' }}
+            />
+          )}
         </GlassCard>
       )}
 
@@ -270,6 +282,9 @@ export function SearchScreen({ navigation }) {
       maxPage: FEED_MAX_PAGE,
       stopReason,
       cursor,
+      cursorError,
+      cached,
+      cachePartial,
     });
 
     return (
@@ -307,7 +322,7 @@ export function SearchScreen({ navigation }) {
               ? 'Filter by category, source, tone or colour, or enter a subject above.'
               : emptyState.body}
           </AppText>
-          {hasActiveFilter && fetchFailed && (
+          {hasActiveFilter && (fetchFailed || cursorError || cachePartial) && (
             <AppButton
               title="Retry"
               variant="glass"
@@ -351,11 +366,27 @@ export function SearchScreen({ navigation }) {
             {loadMoreError}
           </AppText>
           <AppButton
-            title="Retry loading more"
+            title={cursorError ? 'Refresh search' : 'Retry loading more'}
             variant="glass"
             size="sm"
-            onPress={() => runSearch({ targetPage: page + 1, replace: false })}
+            onPress={() =>
+              cursorError
+                ? runSearch({ targetPage: 1, replace: true })
+                : runSearch({ targetPage: page + 1, replace: false })
+            }
             style={{ marginTop: theme.spacing.sm }}
+          />
+        </View>
+      );
+    }
+    if (hasMore && results.length > 0 && page < FEED_MAX_PAGE) {
+      return (
+        <View style={styles.footerLoader}>
+          <AppButton
+            title="Load more results"
+            variant="glass"
+            size="sm"
+            onPress={handleEndReached}
           />
         </View>
       );

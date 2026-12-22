@@ -87,6 +87,9 @@ export function DiscoverScreen({ navigation }) {
     loadMoreError,
     cursor,
     stopReason,
+    cursorError,
+    cached,
+    cachePartial,
   } = feed;
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [switchingFeed, setSwitchingFeed] = useState(false);
@@ -306,6 +309,9 @@ export function DiscoverScreen({ navigation }) {
     maxPage: FEED_MAX_PAGE,
     stopReason,
     cursor,
+    cursorError,
+    cached,
+    cachePartial,
   });
 
   const { openWallpaperActions, actionSheetProps } =
@@ -379,6 +385,15 @@ export function DiscoverScreen({ navigation }) {
               {warning || 'Offline sample catalog — live catalog unavailable.'}
             </AppText>
           </View>
+          {(cachePartial || partial || cursorError) && (
+            <AppButton
+              title={cursorError ? 'Refresh feed' : 'Retry for complete results'}
+              variant="glass"
+              size="sm"
+              onPress={handleRetry}
+              style={{ marginTop: theme.spacing.sm, alignSelf: 'flex-start' }}
+            />
+          )}
         </GlassCard>
       )}
 
@@ -436,22 +451,38 @@ export function DiscoverScreen({ navigation }) {
             {loadMoreError}
           </AppText>
           <AppButton
-            title="Retry loading more"
+            title={cursorError ? 'Refresh feed' : 'Retry loading more'}
             variant="glass"
             size="sm"
-            onPress={async () => {
-              setLoadingMore(true);
-              await loadFeed({
-                targetCategory: selectedCategory,
-                targetTone: selectedTone,
-                targetColor: selectedColor,
-                targetProvider: selectedProvider,
-                targetPage: page + 1,
-                replace: false,
-              });
-              setLoadingMore(false);
-            }}
+            onPress={
+              cursorError
+                ? handleRetry
+                : async () => {
+                    setLoadingMore(true);
+                    await loadFeed({
+                      targetCategory: selectedCategory,
+                      targetTone: selectedTone,
+                      targetColor: selectedColor,
+                      targetProvider: selectedProvider,
+                      targetPage: page + 1,
+                      replace: false,
+                    });
+                    setLoadingMore(false);
+                  }
+            }
             style={{ marginTop: theme.spacing.sm }}
+          />
+        </View>
+      );
+    }
+    if (hasMore && wallpapers.length > 0 && page < FEED_MAX_PAGE) {
+      return (
+        <View style={styles.footerLoader}>
+          <AppButton
+            title="Load more results"
+            variant="glass"
+            size="sm"
+            onPress={handleEndReached}
           />
         </View>
       );

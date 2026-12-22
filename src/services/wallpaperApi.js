@@ -18,11 +18,14 @@ import {
   normalizePhotographerResponse,
 } from '../utils/photographer';
 import {
-  extractCursor,
+  STOP_REASONS,
+  cursorErrorFromCode,
+  cursorErrorFromInspection,
+  extractCursorResult,
   extractStopReason,
+  inspectCursor,
   isRetryableStopReason,
   isTerminalStopReason,
-  normalizeCursor,
 } from '../utils/pagination';
 
 // Respect backend 429 Retry-After: do not hammer while cooling down.
@@ -108,9 +111,20 @@ export function classifyPartialResponse(response) {
   // Warnings / a non-empty failed list mean a provider did not
   // answer, whatever a stale explicit partial flag says.
   const stopReason = extractStopReason(response);
+  const extractedCursor = extractCursorResult(response);
   const cursor = isTerminalStopReason(stopReason)
     ? null
-    : extractCursor(response);
+    : extractedCursor.cursor;
+  // Explicit oversized-cursor state (WS27): a valid short server
+  // token alongside it already won in extractCursorResult; with no
+  // valid fallback this must surface, never silently restart.
+  const cursorError =
+    stopReason === STOP_REASONS.CURSOR_TOO_LARGE
+      ? cursorErrorFromCode('CURSOR_TOO_LARGE')
+      : isTerminalStopReason(stopReason)
+        ? null
+        : extractedCursor.cursorError;
+  const cached = Boolean(meta.cached || data.cached || response?.cached);
   // A deadline/budget page was cut short server-side: partial by
   // definition, even if no provider warning was attached. Its
   // cursor (when present) is the continuation.
@@ -120,8 +134,13 @@ export function classifyPartialResponse(response) {
       response?.partial ||
       providerWarnings.length ||
       (providersFailed !== null && providersFailed > 0) ||
-      isRetryableStopReason(stopReason),
+      isRetryableStopReason(stopReason) ||
+      cursorError,
   );
+  // Cached partial semantics (WS31): a cached page that was partial
+  // when stored stays partial when served — shown as cached partial
+  // with retry, never upgraded to a complete result.
+  const cachePartial = cached && partial;
   const explicitAllFailed =
     meta.allProvidersFailed ?? data.allProvidersFailed ?? response?.allProvidersFailed;
   // With both id lists, only failures among attempted providers
@@ -148,13 +167,23 @@ export function classifyPartialResponse(response) {
     allProvidersFailed,
     stopReason,
     cursor,
+    cursorError,
+    cached,
+    cachePartial,
   };
 }
 
 function errorResult({ error, page, fallbackItems }) {
   noteRateLimit(error);
+  // Backend cursor codes (CURSOR_TOO_LARGE / CURSOR_EXPIRED /
+  // INVALID_CURSOR) are explicit refresh states, never a silent
+  // restart or offline-sample fallback.
+  if (!error.cursorError && error.code) {
+    const fromCode = cursorErrorFromCode(error.code);
+    if (fromCode) error = { ...error, cursorError: fromCode };
+  }
   const isValidation = error?.status === 400;
-  const items = isValidation ? [] : fallbackItems;
+  const items = isValidation || error?.cursorError ? [] : fallbackItems;
   return {
     items,
     meta: { count: items.length, page, hasMore: false },
@@ -171,9 +200,14 @@ function errorResult({ error, page, fallbackItems }) {
     serviceUnavailable: false,
     cursor: null,
     nextCursor: null,
+    cursorError: error?.cursorError || null,
+    cached: false,
+    cachePartial: false,
     stopReason: null,
-    isOfflineFallback: !isValidation,
-    warning: friendlyApiMessage(error),
+    isOfflineFallback: !isValidation && !error?.cursorError,
+    warning: error?.cursorError
+      ? error.cursorError.message
+      : friendlyApiMessage(error),
     retryAfterSeconds: error?.retryAfterSeconds || null,
   };
 }
@@ -210,9 +244,19 @@ function buildFilterParams({
   // Continuation cursor from the previous response for this exact
   // selection (see pagination.js). Only ever present when the
   // backend issued one, so an older backend never sees it.
-  const normalizedCursor = normalizeCursor(cursor);
-  if (normalizedCursor) {
-    params.set('cursor', normalizedCursor);
+  const inspected = inspectCursor(cursor);
+  if (inspected.status === 'oversized' || inspected.status === 'invalid') {
+    // Never silently drop an oversized cursor and restart from the
+    // page parameter: fail explicitly so the caller surfaces the
+    // cursor-too-large state with refresh/retry.
+    const cursorError = cursorErrorFromInspection(inspected);
+    const error = new Error(cursorError.message);
+    error.code = cursorError.code;
+    error.cursorError = cursorError;
+    throw error;
+  }
+  if (inspected.cursor) {
+    params.set('cursor', inspected.cursor);
   }
   if (provider !== 'all') {
     params.set('provider', provider);
@@ -246,7 +290,11 @@ async function fetchFeed({
   try {
     const blocked = cooldownError();
     if (blocked) throw blocked;
-    const response = await apiRequest(`${path}?${params.toString()}`, {
+    // Params may be a thunk so buildFilterParams' explicit
+    // oversized-cursor error lands in this catch (errorResult with
+    // cursorError) instead of escaping as an unhandled throw.
+    const resolvedParams = typeof params === 'function' ? params() : params;
+    const response = await apiRequest(`${path}?${resolvedParams.toString()}`, {
       timeoutMs,
     });
     // Backend relevance is authoritative (WS-11): items are shown
@@ -266,6 +314,9 @@ async function fetchFeed({
       allProvidersFailed,
       stopReason,
       cursor,
+      cursorError,
+      cached,
+      cachePartial,
     } = classifyPartialResponse(response);
     // A partial empty response is not evidence that nothing
     // matches: providers that could have answered did not, so
@@ -286,11 +337,19 @@ async function fetchFeed({
         // so it can never be replayed.
         cursor,
         nextCursor: cursor,
+        cursorError,
+        cached,
+        cachePartial,
         stopReason,
-        ...(isTerminalStopReason(stopReason) ? { hasMore: false } : {}),
+        ...(isTerminalStopReason(stopReason) || cursorError
+          ? { hasMore: false }
+          : {}),
       },
       cursor,
       nextCursor: cursor,
+      cursorError,
+      cached,
+      cachePartial,
       stopReason,
       partial,
       providerWarnings,
@@ -302,13 +361,17 @@ async function fetchFeed({
       serviceUnavailable: partialEmpty && allProvidersFailed,
       fetchFailed: partialEmpty,
       isOfflineFallback: false,
-      warning: allProvidersFailed && partialEmpty
-        ? 'Wallpaper sources are temporarily unavailable — please retry.'
-        : partialEmpty
-          ? 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
-          : partial && items.length > 0
-            ? 'Some sources are unavailable right now, so results may be incomplete.'
-            : undefined,
+      warning: cursorError
+        ? cursorError.message
+        : allProvidersFailed && partialEmpty
+          ? 'Wallpaper sources are temporarily unavailable — please retry.'
+          : cachePartial
+            ? 'Showing cached partial results — some sources did not respond, so results may be incomplete. Retry for complete results.'
+            : partialEmpty
+              ? 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
+              : partial && items.length > 0
+                ? 'Some sources are unavailable right now, so results may be incomplete.'
+                : undefined,
     };
   } catch (error) {
     return errorResult({ error, page, fallbackItems: fallbackItems() });
@@ -361,16 +424,17 @@ export async function fetchDiscoverWallpapers({
   seed = normalizeSeed(seed);
   return fetchFeed({
     path: '/v1/discover',
-    params: buildFilterParams({
-      category,
-      provider,
-      tone,
-      color,
-      seed,
-      page,
-      pageSize,
-      cursor,
-    }),
+    params: () =>
+      buildFilterParams({
+        category,
+        provider,
+        tone,
+        color,
+        seed,
+        page,
+        pageSize,
+        cursor,
+      }),
     timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
     page,
     // Offline refresh should still visibly change the feed. With a
@@ -409,16 +473,17 @@ export async function searchRemoteWallpapers({
   pageSize = clampPageSize(pageSize);
   return fetchFeed({
     path: '/v1/search',
-    params: buildFilterParams({
-      query,
-      category,
-      provider,
-      tone,
-      color,
-      page,
-      pageSize,
-      cursor,
-    }),
+    params: () =>
+      buildFilterParams({
+        query,
+        category,
+        provider,
+        tone,
+        color,
+        page,
+        pageSize,
+        cursor,
+      }),
     timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
     page,
     // Same honesty rule as discover: no unfiltered mock samples
@@ -499,27 +564,43 @@ export async function fetchPhotographerWallpapers({
       serviceUnavailable: partialEmpty && classified.allProvidersFailed,
       cursor: classified.cursor,
       nextCursor: classified.cursor,
+      cursorError: classified.cursorError,
+      cached: classified.cached,
+      cachePartial: classified.cachePartial,
+      // Cursor continuation wins over a stale hasMore=false on a
+      // budget/deadline page, exactly like Discover/Search.
+      hasMore: classified.cursorError ? false : feed.hasMore,
       stopReason: classified.stopReason,
       meta: {
         page: feed.page,
         pageSize: feed.pageSize,
-        hasMore: feed.hasMore,
+        hasMore: classified.cursorError ? false : feed.hasMore,
         cursor: classified.cursor,
         nextCursor: classified.cursor,
+        cursorError: classified.cursorError,
+        cached: classified.cached,
+        cachePartial: classified.cachePartial,
         stopReason: classified.stopReason,
       },
       fetchFailed: partialEmpty,
       isOfflineFallback: false,
-      warning: partialEmpty
-        ? classified.allProvidersFailed
-          ? 'Wallpaper sources are temporarily unavailable — please retry.'
-          : 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
-        : classified.partial
-          ? 'Some sources are unavailable right now, so results may be incomplete.'
-          : null,
+      warning: classified.cursorError
+        ? classified.cursorError.message
+        : partialEmpty
+          ? classified.allProvidersFailed
+            ? 'Wallpaper sources are temporarily unavailable — please retry.'
+            : 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
+          : classified.cachePartial
+            ? 'Showing cached partial results — some sources did not respond, so results may be incomplete. Retry for complete results.'
+            : classified.partial
+              ? 'Some sources are unavailable right now, so results may be incomplete.'
+              : null,
     };
   } catch (error) {
     noteRateLimit(error);
+    const cursorError =
+      error.cursorError ||
+      (error.code ? cursorErrorFromCode(error.code) : null);
     return {
       items: [],
       page,
@@ -529,14 +610,18 @@ export async function fetchPhotographerWallpapers({
       photographer: seed,
       cursor: null,
       nextCursor: null,
+      cursorError: cursorError || null,
+      cached: false,
+      cachePartial: false,
       stopReason: null,
-      meta: { page, pageSize, hasMore: false, cursor: null, nextCursor: null, stopReason: null },
+      meta: { page, pageSize, hasMore: false, cursor: null, nextCursor: null, cursorError: cursorError || null, cached: false, cachePartial: false, stopReason: null },
       fetchFailed: true,
       isOfflineFallback: false,
       // Not friendlyApiMessage's default: that copy promises offline
       // samples, which a creator profile never shows.
-      warning:
-        error?.status === 429 || error?.status === 400
+      warning: cursorError
+        ? cursorError.message
+        : error?.status === 429 || error?.status === 400
           ? friendlyApiMessage(error)
           : 'Live catalog unavailable — check your connection and retry.',
       retryAfterSeconds: error?.retryAfterSeconds || null,

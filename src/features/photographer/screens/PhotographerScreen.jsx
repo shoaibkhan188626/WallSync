@@ -79,7 +79,9 @@ export function PhotographerScreen({ route, navigation }) {
   const feed = usePaginatedFeed({
     initialLoading: true,
     pageFor: (result, targetPage) => result.page || targetPage,
-    resolveHasMoreFor: result => Boolean(result.hasMore),
+    // No resolveHasMoreFor override: the hook's cursor continuation
+    // decides hasMore exactly like Discover, so a short/empty
+    // budget page with a cursor (hasMore left false) continues.
     onStart: ({ replace }) => {
       if (replace) {
         setError(null);
@@ -87,18 +89,31 @@ export function PhotographerScreen({ route, navigation }) {
         setLoadMoreError(null);
       }
     },
-    onResult: (result, { replace }) => {
+    onResult: (result, { replace, continuableEmptyAppend }) => {
       if (result.photographer) {
         setPhotographer(result.photographer);
+      }
+      if (continuableEmptyAppend) {
+        // Empty budget/deadline append with a cursor: hook advances
+        // page+cursor; not an error, grid stays.
+        setPartial(Boolean(result.partial));
+        setError(null);
+        setLoadMoreError(null);
+        return true;
       }
       if (result.fetchFailed) {
         if (replace) {
           feed.clear();
           // Preserve backend hasMore/page through the clear so a
           // partial-empty creator page can offer Load More
-          // alongside Retry instead of stranding at page 1.
+          // alongside Retry instead of stranding at page 1. A live
+          // cursor counts even when hasMore was left false.
           feed.setPage(result.page || 1);
-          feed.setHasMore(Boolean(result.hasMore));
+          feed.setHasMore(
+            !result.cursorError && Boolean(result.hasMore || result.cursor),
+          );
+          feed.setCached(Boolean(result.cached));
+          feed.setCachePartial(Boolean(result.cachePartial));
           setPartial(Boolean(result.partial));
           setError(result.warning || 'Could not load this creator.');
         } else {
@@ -116,7 +131,24 @@ export function PhotographerScreen({ route, navigation }) {
       return true;
     },
   });
-  const { items, page, hasMore, loading, loadingMore } = feed;
+  const {
+    items,
+    page,
+    hasMore,
+    loading,
+    loadingMore,
+    cursor,
+    stopReason,
+    cursorError,
+    cachePartial,
+  } = feed;
+  const footerError = loadMoreError || feed.loadMoreError;
+  const canLoadMore =
+    !cursorError &&
+    stopReason !== 'exhausted' &&
+    stopReason !== 'cursor-too-large' &&
+    (hasMore || Boolean(cursor)) &&
+    page < FEED_MAX_PAGE;
 
   const loadPage = useCallback(
     async (targetPage, replace) => {
@@ -157,7 +189,7 @@ export function PhotographerScreen({ route, navigation }) {
   }, [loadPage]);
 
   const handleEndReached = () => {
-    if (loading || loadingMore || loadMoreError || !hasMore || page >= FEED_MAX_PAGE) {
+    if (loading || loadingMore || footerError || !canLoadMore) {
       return;
     }
     loadPage(page + 1, false);
@@ -306,13 +338,34 @@ export function PhotographerScreen({ route, navigation }) {
         </AppText>
       )}
       {partial && !loading && items.length > 0 && (
-        <AppText
-          variant="caption"
-          color="warning"
-          style={{ marginBottom: theme.spacing.sm }}
-        >
-          Some results may be missing right now.
-        </AppText>
+        <View style={{ marginBottom: theme.spacing.sm }}>
+          <AppText variant="caption" color="warning">
+            {cachePartial
+              ? 'Showing cached partial results — some results may be missing right now.'
+              : 'Some results may be missing right now.'}
+          </AppText>
+          <AppButton
+            title="Retry for complete results"
+            variant="glass"
+            size="sm"
+            onPress={() => loadPage(1, true)}
+            style={{ marginTop: theme.spacing.xs, alignSelf: 'flex-start' }}
+          />
+        </View>
+      )}
+      {cursorError && !loading && items.length > 0 && (
+        <View style={{ marginBottom: theme.spacing.sm }}>
+          <AppText variant="caption" color="warning">
+            {cursorError.message}
+          </AppText>
+          <AppButton
+            title="Refresh creator feed"
+            variant="glass"
+            size="sm"
+            onPress={() => loadPage(1, true)}
+            style={{ marginTop: theme.spacing.xs, alignSelf: 'flex-start' }}
+          />
+        </View>
       )}
       {loading && (
         <View
@@ -337,9 +390,7 @@ export function PhotographerScreen({ route, navigation }) {
         actionTitle: 'Retry',
         onAction: () => loadPage(1, true),
         secondaryActionTitle:
-          hasMore && page < FEED_MAX_PAGE && !loadMoreError
-            ? 'Load more results'
-            : undefined,
+          canLoadMore && !footerError ? 'Load more results' : undefined,
         onSecondaryAction: () => loadPage(page + 1, false),
       });
     }
@@ -362,9 +413,7 @@ export function PhotographerScreen({ route, navigation }) {
       actionTitle: 'Retry',
       onAction: () => loadPage(1, true),
       secondaryActionTitle:
-        hasMore && page < FEED_MAX_PAGE && !loadMoreError
-          ? 'Load more results'
-          : undefined,
+        canLoadMore && !footerError ? 'Load more results' : undefined,
       onSecondaryAction: () => loadPage(page + 1, false),
     });
   };
@@ -377,18 +426,32 @@ export function PhotographerScreen({ route, navigation }) {
         </View>
       );
     }
-    if (loadMoreError) {
+    if (footerError) {
       return (
         <View style={styles.footerLoader}>
           <AppText variant="caption" color="warning" align="center">
-            {loadMoreError}
+            {footerError}
           </AppText>
           <AppButton
-            title="Retry loading more"
+            title={cursorError ? 'Refresh creator feed' : 'Retry loading more'}
+            variant="glass"
+            size="sm"
+            onPress={() =>
+              cursorError ? loadPage(1, true) : loadPage(page + 1, false)
+            }
+            style={{ marginTop: theme.spacing.sm }}
+          />
+        </View>
+      );
+    }
+    if (canLoadMore && items.length > 0) {
+      return (
+        <View style={styles.footerLoader}>
+          <AppButton
+            title="Load more results"
             variant="glass"
             size="sm"
             onPress={() => loadPage(page + 1, false)}
-            style={{ marginTop: theme.spacing.sm }}
           />
         </View>
       );

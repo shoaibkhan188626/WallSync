@@ -134,8 +134,11 @@ describe('cursor client: api layer', () => {
     expect(paramsOfCall(apiRequest.mock.calls.at(-1)).get('page')).toBe('2');
   });
 
-  test('terminal stopReasons clear cursor and hasMore', async () => {
-    for (const stopReason of ['exhausted', 'depth-limit']) {
+  // Backend contract fixtures supersede the iteration-3 reading:
+  // depth-limit is a per-request bound resumable via cursor;
+  // exhausted and cursor-too-large are the terminal stops.
+  test('terminal stopReasons clear cursor and hasMore; depth-limit resumes', async () => {
+    for (const stopReason of ['exhausted', 'cursor-too-large']) {
       apiRequest.mockResolvedValue({
         data: [item('a')],
         meta: {
@@ -154,6 +157,23 @@ describe('cursor client: api layer', () => {
         resolveHasMore({ meta: r.meta, items: r.items, pageSize: 20, page: 3 }),
       ).toBe(false);
     }
+  });
+
+  test('depth-limit page keeps cursor and hasMore (fixture semantics)', async () => {
+    apiRequest.mockResolvedValue({
+      data: [item('a')],
+      meta: {
+        page: 1,
+        pageSize: 20,
+        hasMore: true,
+        nextCursor: 'resume-me',
+        stopReason: 'depth-limit',
+      },
+    });
+    const r = await fetchDiscoverWallpapers({});
+    expect(r.cursor).toBe('resume-me');
+    expect(r.meta.hasMore).toBe(true);
+    expect(r.cursorError).toBeNull();
   });
 
   test('deadline/budget empty page is partial-empty with continuation', async () => {
@@ -190,7 +210,7 @@ describe('cursor client: api layer', () => {
     }
   });
 
-  test('photographer feed carries cursor and honours depth-limit', async () => {
+  test('photographer feed carries cursor; depth-limit resumes via cursor', async () => {
     apiRequest.mockResolvedValue({
       data: [item('a')],
       meta: {
@@ -214,7 +234,7 @@ describe('cursor client: api layer', () => {
         page: 2,
         pageSize: 20,
         hasMore: true,
-        nextCursor: 'nope',
+        nextCursor: 'creator-cur-2',
         stopReason: 'depth-limit',
       },
     });
@@ -227,8 +247,8 @@ describe('cursor client: api layer', () => {
     expect(paramsOfCall(apiRequest.mock.calls.at(-1)).get('cursor')).toBe(
       'creator-cur',
     );
-    expect(second.hasMore).toBe(false);
-    expect(second.cursor).toBeNull();
+    expect(second.hasMore).toBe(true);
+    expect(second.cursor).toBe('creator-cur-2');
   });
 });
 
@@ -338,7 +358,7 @@ describe('cursor client: usePaginatedFeed', () => {
     expect(ref.feed.stopReason).toBeNull();
   });
 
-  test('failed append preserves cursor for retry; depth-limit ends walk', async () => {
+  test('failed append preserves cursor for retry; depth-limit keeps walk', async () => {
     const ref = harness();
     await act(async () => {
       await ref.feed.loadPage({
@@ -383,8 +403,8 @@ describe('cursor client: usePaginatedFeed', () => {
     });
     expect(sent).toEqual(['cur-1', 'cur-1']);
     expect(ref.feed.items.map(i => i.id)).toEqual(['a', 'b']);
-    expect(ref.feed.hasMore).toBe(false);
-    expect(ref.feed.cursor).toBeNull();
+    expect(ref.feed.hasMore).toBe(true);
+    expect(ref.feed.cursor).toBe('cur-2');
     expect(ref.feed.stopReason).toBe('depth-limit');
   });
 
@@ -420,11 +440,22 @@ describe('stopReason feedState', () => {
     expect(state.showLoadMore).toBe(false);
   });
 
-  test('depth-limit: limit copy, no retry/load-more', () => {
+  test('depth-limit with cursor: continuable, retry + load-more', () => {
     const state = resolveEmptyFeedState({
       hasFilter: true,
       hasMore: true,
-      cursor: 'stale',
+      cursor: 'resume-me',
+      stopReason: 'depth-limit',
+    });
+    expect(state.showRetry).toBe(true);
+    expect(state.showLoadMore).toBe(true);
+  });
+
+  test('depth-limit with no continuation: limit copy, no load-more', () => {
+    const state = resolveEmptyFeedState({
+      hasFilter: true,
+      hasMore: false,
+      cursor: null,
       stopReason: 'depth-limit',
     });
     expect(state.kind).toBe('depth-limit');

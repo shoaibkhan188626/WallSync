@@ -331,7 +331,7 @@ describe('empty-state Load More gating + screen wiring', () => {
     expect(search).not.toContain('!fetchFailed && hasMore');
     expect(discover).toContain('emptyState.showLoadMore');
     expect(photographer).toContain("'Load more results'");
-    expect(photographer).toContain('feed.setHasMore(Boolean(result.hasMore))');
+    expect(photographer).toContain('Boolean(result.hasMore || result.cursor)');
     // Duplicate frontend relevance filter stays deleted.
     expect(fs.existsSync(path.join(__dirname, '..', 'src/utils/searchRelevance.js'))).toBe(false);
     expect(read('src/services/wallpaperApi.js')).not.toContain('searchRelevance');

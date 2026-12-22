@@ -279,7 +279,13 @@ describe('Details swipe actions', () => {
     // taps past the window and turn the double-tap into two
     // single taps (the flake), and the HUD assertion depended on
     // a real 400ms sleep. Frozen time makes both deterministic.
-    jest.useFakeTimers();
+    // Do not fake the scheduler primitives React's act() flushes
+    // through: faking setImmediate/queueMicrotask can leave an
+    // awaited act() pending forever (suite hang on loaded CI),
+    // while Date/setTimeout are all this test needs frozen.
+    jest.useFakeTimers({
+      doNotFake: ['setImmediate', 'queueMicrotask', 'nextTick'],
+    });
     try {
       const navigation = nav();
       const renderer = await renderDetails(

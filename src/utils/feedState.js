@@ -24,10 +24,11 @@ import {
  * Backend stopReason (iteration 3) refines retry/continuation:
  *   exhausted   — genuinely drained: no Load More, and an empty
  *                 filtered feed really is "no matches".
- *   depth-limit — browsing ceiling: no Load More and no Retry
- *                 (retrying the same selection hits the same
- *                 ceiling); narrowing filters / refreshing is
- *                 the way out.
+ *   depth-limit — per-request probing bound: continuable via
+ *                 cursor/Load More like deadline/budget; only a
+ *                 depth-limit page with no continuation at all
+ *                 reads as the browsing limit.
+ *   cursor-too-large — explicit cursorError state, refresh only.
  *   deadline /
  *   budget      — page cut short server-side: Retry AND, when a
  *                 continuation exists (hasMore/cursor), Load More.
@@ -42,10 +43,15 @@ export function resolveEmptyFeedState({
   maxPage = 100,
   stopReason = null,
   cursor = null,
+  cursorError = null,
+  cached = false,
+  cachePartial = false,
 } = {}) {
   const reason = normalizeStopReason(stopReason);
   const terminal = isTerminalStopReason(reason);
-  const retryableStop = isRetryableStopReason(reason);
+  const retryableStop =
+    isRetryableStopReason(reason) ||
+    (reason === STOP_REASONS.DEPTH_LIMIT && Boolean(cursor || hasMore));
   // Partial-empty (and any empty page) with backend hasMore must
   // offer Load More alongside Retry: retrying page 1 forever is
   // not a continuation, and an empty list may never fire
@@ -55,9 +61,41 @@ export function resolveEmptyFeedState({
   // continuation for deadline/budget pages.
   const showLoadMore =
     !terminal &&
+    !cursorError &&
     (Boolean(hasMore) || (retryableStop && Boolean(cursor))) &&
     Number(page) < Number(maxPage);
-  const base = { showLoadMore, stopReason: reason };
+  const base = {
+    showLoadMore,
+    stopReason: reason,
+    cursorError: cursorError || null,
+    cached: Boolean(cached),
+    cachePartial: Boolean(cachePartial || (cached && partial)),
+  };
+  if (cursorError) {
+    // Oversized continuation token: explicit state, refresh/retry
+    // only — Load More would replay a token that cannot be sent,
+    // and silently restarting page 1 would duplicate results.
+    return {
+      ...base,
+      kind: 'cursor-too-large',
+      title: "Couldn't continue this feed",
+      body:
+        cursorError.message ||
+        'The continuation token was too large. Refresh to start a fresh set.',
+      showRetry: true,
+    };
+  }
+  if (base.cachePartial && !serviceUnavailable) {
+    // A cached partial page is partial, never a complete/empty
+    // result: retry (and Load More when a continuation exists).
+    return {
+      ...base,
+      kind: 'cached-partial-empty',
+      title: "Couldn't load complete results",
+      body: 'Showing cached partial results — some wallpaper sources did not respond, so WallSync cannot say nothing matches. Please retry.',
+      showRetry: true,
+    };
+  }
   if (serviceUnavailable) {
     return {
       ...base,
@@ -67,7 +105,12 @@ export function resolveEmptyFeedState({
       showRetry: true,
     };
   }
-  if (reason === STOP_REASONS.DEPTH_LIMIT && !fetchFailed) {
+  if (
+    reason === STOP_REASONS.DEPTH_LIMIT &&
+    !fetchFailed &&
+    !cursor &&
+    !hasMore
+  ) {
     return {
       ...base,
       kind: 'depth-limit',

@@ -404,17 +404,137 @@ export function createVaultService({
     };
   }
 
+  /**
+   * Clear with partial-failure semantics (WS30). Native clearVault
+   * ignores per-file delete() results, so success is verified via
+   * listVault and remaining files get individual delete attempts.
+   * Whatever still remains is reported as a retryable partial
+   * failure (error.code VAULT_CLEAR_PARTIAL, error.manifest =
+   * remaining entries, error.failures) with manifest + tombstones
+   * left consistent: cleared entries stay tombstoned, remaining
+   * entries have their tombstones rolled back and stay in the
+   * manifest, so the panel still shows them and Clear can retry.
+   * Full success resolves {} exactly as before.
+   */
   async function clearVault() {
     const internal = await loadInternal();
     assertWritable(internal);
+    const entries = Object.values(internal.rawManifest);
+    const tombstonesBefore = { ...internal.tombstones };
     // Journal first: if storage is transiently down, abort with
     // the files untouched rather than deleting copies whose
     // manifest entries would resurrect on recovery.
-    await journalDeletions(Object.values(internal.rawManifest), internal);
-    if (nativeReady() && typeof nativeModule.clearVault === 'function') {
-      await nativeModule.clearVault();
+    await journalDeletions(entries, internal);
+
+    const failures = [];
+    let nativeClearError = null;
+    const canNativeClear =
+      platformOS === 'android' &&
+      nativeModule &&
+      typeof nativeModule.clearVault === 'function';
+    if (canNativeClear) {
+      try {
+        await nativeModule.clearVault();
+      } catch (error) {
+        nativeClearError = error;
+      }
     }
-    return saveManifest({});
+
+    // Verify what actually remains; unknown listing = unknown, and
+    // a failed/unavailable native clear with entries present is a
+    // partial failure, never a claimed success.
+    let remainingPaths = null;
+    if (
+      platformOS === 'android' &&
+      nativeModule &&
+      typeof nativeModule.listVault === 'function'
+    ) {
+      try {
+        const listed = await nativeModule.listVault();
+        if (Array.isArray(listed)) {
+          remainingPaths = listed.map(f => f?.path).filter(Boolean);
+        }
+      } catch {
+        remainingPaths = null;
+      }
+    }
+    if (remainingPaths === null) {
+      // No native module at all (non-native/test surface): the
+      // manifest is the only layer, clear it as before. A present
+      // but broken/unavailable native clear is partial, below.
+      if (nativeModule && (!canNativeClear || nativeClearError)) {
+        for (const entry of entries) {
+          failures.push({
+            id: entry.id,
+            path: entry.path,
+            message:
+              nativeClearError?.message ||
+              'Native vault clear is unavailable on this device.',
+          });
+        }
+      }
+      // Native clear succeeded but listing is unavailable: trust
+      // the clear (previous behaviour), manifest empties below.
+    } else if (remainingPaths.length > 0) {
+      // Per-file retry for whatever native clear left behind
+      // (including files with no manifest entry).
+      for (const remainingPath of remainingPaths) {
+        const entry = entries.find(e => e.path === remainingPath);
+        try {
+          if (typeof nativeModule.deleteVaultEntry !== 'function') {
+            throw new Error('deleteVaultEntry unavailable');
+          }
+          const deleted = await nativeModule.deleteVaultEntry(remainingPath);
+          if (deleted === false) {
+            throw new Error('Native delete returned false');
+          }
+        } catch (error) {
+          failures.push({
+            id: entry?.id || null,
+            path: remainingPath,
+            message: error?.message || 'Delete failed',
+          });
+        }
+      }
+    }
+
+    if (!failures.length) {
+      return saveManifest({});
+    }
+
+    const remainingEntries = entries.filter(entry =>
+      failures.some(failure => failure.path === entry.path),
+    );
+    // Remaining entries were not deleted: roll their tombstones
+    // back so manifest/tombstones agree and they stay visible +
+    // retryable. Cleared entries keep their tombstones.
+    await rollbackDeletions(
+      remainingEntries.map(entry => entry.id),
+      tombstonesBefore,
+    );
+    const remainingManifest = {};
+    for (const entry of remainingEntries) {
+      remainingManifest[entry.id] = entry;
+    }
+    let saved = remainingManifest;
+    try {
+      saved = await saveManifest(remainingManifest);
+    } catch {
+      // Manifest write failed too: tombstones already distinguish
+      // cleared (journaled) from remaining (rolled back), and the
+      // partial error below still reports the true remainder.
+    }
+    const cleared = entries.length - remainingEntries.length;
+    const error = new Error(
+      `Vault partially cleared: ${cleared} removed, ${failures.length} could not be deleted. Tap Clear vault to retry the rest.`,
+    );
+    error.code = 'VAULT_CLEAR_PARTIAL';
+    error.retryable = true;
+    error.manifest = saved;
+    error.failures = failures;
+    error.cleared = cleared;
+    error.remaining = failures.length;
+    throw error;
   }
 
   return { loadManifest, loadTombstones, saveManifest, syncVault, clearVault };

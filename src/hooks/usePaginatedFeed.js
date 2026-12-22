@@ -1,7 +1,9 @@
 import { useCallback, useRef, useState } from 'react';
 import {
   extractCursor,
+  extractCursorError,
   extractStopReason,
+  isContinuableStopReason,
   resolveFeedContinuation,
 } from '../utils/pagination';
 
@@ -24,6 +26,11 @@ function dedupeById(incoming, existingIds = new Set()) {
 
 export const FEED_PAGE_SIZE = 20;
 export const FEED_MAX_PAGE = 100;
+// Empty budget/deadline appends advance via their cursor, but an
+// unchanged list can re-fire onEndReached immediately: cap
+// consecutive empty advances, then pause with an explicit manual
+// retry instead of auto-looping through the whole page range.
+export const MAX_EMPTY_APPEND_ADVANCES = 3;
 
 /**
  * Shared paginated-feed state machine for Discover / Search /
@@ -74,6 +81,11 @@ export function usePaginatedFeed({
   const [loadMoreError, setLoadMoreError] = useState(null);
   const [cursor, setCursorState] = useState(null);
   const [stopReason, setStopReason] = useState(null);
+  const [cursorError, setCursorError] = useState(null);
+  const [cached, setCached] = useState(false);
+  const [cachePartial, setCachePartial] = useState(false);
+  const emptyAppendStreakRef = useRef(0);
+  const emptyAppendPausedRef = useRef(false);
   const cursorRef = useRef(null);
   const setCursor = useCallback(next => {
     cursorRef.current = next || null;
@@ -97,7 +109,16 @@ export function usePaginatedFeed({
       const seq = ++requestSeqRef.current;
       if (!replace) {
         setLoadMoreError(null);
+        if (emptyAppendPausedRef.current) {
+          // Screens block onEndReached while the pause error shows,
+          // so this append is the manual retry: fresh empty budget.
+          emptyAppendPausedRef.current = false;
+          emptyAppendStreakRef.current = 0;
+        }
       } else {
+        emptyAppendStreakRef.current = 0;
+        emptyAppendPausedRef.current = false;
+        setCursorError(null);
         // New selection / refresh / retry-from-page-1: the stored
         // cursor belongs to the previous selection and must never
         // be sent again. The response may issue a fresh one.
@@ -123,6 +144,7 @@ export function usePaginatedFeed({
             setLoading(false);
             setLoadingMore(false);
           }
+          if (error?.cursorError) setCursorError(error.cursorError);
           if (replace) {
             setFetchFailed(true);
           } else {
@@ -141,7 +163,13 @@ export function usePaginatedFeed({
       }
 
       const continuation = resolveFeedContinuation({
-        meta: result.meta,
+        // Photographer results carry hasMore top-level; honour it
+        // when meta omits it (a live cursor still wins over false).
+        meta:
+          result.meta?.hasMore === undefined &&
+          typeof result.hasMore === 'boolean'
+            ? { ...(result.meta || {}), hasMore: result.hasMore }
+            : result.meta,
         items: result.items,
         pageSize,
         isOfflineFallback: result.isOfflineFallback,
@@ -149,11 +177,38 @@ export function usePaginatedFeed({
         partial: result.partial,
         cursor: extractCursor(result),
         stopReason: extractStopReason(result),
+        cursorError: result.cursorError ?? extractCursorError(result),
       });
-      const failedAppend = !replace && Boolean(result.fetchFailed);
+      const resultItems = Array.isArray(result.items) ? result.items : [];
+      // Empty budget/deadline append (WS29): an empty page carrying
+      // a continuation cursor / retryable stopReason is progress,
+      // not a failed append. It must advance (new cursor + page)
+      // instead of preserving the old cursor and retrying the same
+      // empty page forever. Same cursor back = no progress: pause
+      // explicitly rather than loop.
+      const continuableEmptyAppend =
+        !replace &&
+        resultItems.length === 0 &&
+        !continuation.cursorError &&
+        !continuation.terminal &&
+        Boolean(
+          continuation.cursor ||
+            isContinuableStopReason(continuation.stopReason) ||
+            (result.partial && (result.meta?.hasMore || result.hasMore)),
+        );
+      const emptyAppendNoProgress =
+        continuableEmptyAppend &&
+        Boolean(continuation.cursor) &&
+        continuation.cursor === requestCursor;
+      const failedAppend =
+        !replace && Boolean(result.fetchFailed) && !continuableEmptyAppend;
       const applyDefault = optionsRef.current.onResult?.(result, {
         targetPage,
         replace,
+        continuation,
+        continuableEmptyAppend,
+        cursorError: continuation.cursorError,
+        cachePartial: Boolean(result.cachePartial),
       });
       if (!failedAppend) {
         // Store the fresh continuation (null when exhausted /
@@ -165,16 +220,68 @@ export function usePaginatedFeed({
         const customHasMore = optionsRef.current.resolveHasMoreFor
           ? optionsRef.current.resolveHasMoreFor(result, targetPage)
           : null;
+        // A live cursor is a continuation even if a screen's
+        // hasMore resolver read a stale hasMore=false (the
+        // Photographer budget-page bug): never null the cursor
+        // while it can still continue the feed.
         setCursor(
-          customHasMore === false ? null : continuation.cursor,
+          customHasMore === false && !continuation.cursor
+            ? null
+            : continuation.cursor,
         );
         setStopReason(continuation.stopReason);
+        setCursorError(continuation.cursorError);
       }
       if (applyDefault !== false) {
         setPartial(Boolean(result.partial));
+        setCached(Boolean(result.cached ?? result.meta?.cached));
+        setCachePartial(
+          Boolean(result.cachePartial ?? result.meta?.cachePartial),
+        );
         setProviderWarnings(result.providerWarnings || []);
         setServiceUnavailable(Boolean(result.serviceUnavailable));
-        if (!replace && result.fetchFailed) {
+        if (continuableEmptyAppend && !emptyAppendNoProgress) {
+          // Advance: keep the loaded grid, move page + cursor to
+          // the new continuation, stay continuable. Pause after a
+          // streak of empty advances so onEndReached cannot
+          // auto-loop; the footer retry resumes manually.
+          emptyAppendStreakRef.current += 1;
+          const paused =
+            emptyAppendStreakRef.current >= MAX_EMPTY_APPEND_ADVANCES &&
+            continuation.hasMore;
+          emptyAppendPausedRef.current = paused;
+          setFetchFailed(false);
+          setWarning(result.warning || null);
+          setIsOfflineFallback(Boolean(result.isOfflineFallback));
+          setPage(
+            optionsRef.current.pageFor
+              ? optionsRef.current.pageFor(result, targetPage)
+              : targetPage,
+          );
+          setHasMore(continuation.hasMore);
+          setLoadMoreError(
+            paused
+              ? 'Wallpaper sources returned several empty pages in a row, so loading paused. Tap retry to continue.'
+              : null,
+          );
+        } else if (emptyAppendNoProgress) {
+          setFetchFailed(false);
+          setWarning(result.warning || null);
+          setHasMore(true);
+          setLoadMoreError(
+            'Wallpaper sources returned no new results for this page. Tap retry to try continuing again.',
+          );
+        } else if (!replace && continuation.cursorError) {
+          // Oversized cursor on append: keep grid/page, end the
+          // walk explicitly; screens offer refresh, not a restart
+          // disguised as Load More.
+          setCursor(null);
+          setCursorError(continuation.cursorError);
+          setFetchFailed(false);
+          setWarning(continuation.cursorError.message);
+          setHasMore(false);
+          setLoadMoreError(continuation.cursorError.message);
+        } else if (!replace && result.fetchFailed) {
           // Failed append (including partial-empty): keep the loaded
           // grid and last successful page/hasMore exactly as they
           // were, and expose an inline footer retry for targetPage.
@@ -205,11 +312,21 @@ export function usePaginatedFeed({
             ? optionsRef.current.pageFor(result, targetPage)
             : targetPage,
         );
+        const customHasMore = optionsRef.current.resolveHasMoreFor
+          ? optionsRef.current.resolveHasMoreFor(result, targetPage)
+          : null;
         setHasMore(
-          optionsRef.current.resolveHasMoreFor
-            ? optionsRef.current.resolveHasMoreFor(result, targetPage)
-            : continuation.hasMore,
+          continuation.cursorError
+            ? false
+            : customHasMore === null
+              ? continuation.hasMore
+              : // Live cursor wins over stale hasMore=false.
+                customHasMore || Boolean(continuation.cursor),
         );
+        if (resultItems.length > 0 || replace) {
+          emptyAppendStreakRef.current = 0;
+          emptyAppendPausedRef.current = false;
+        }
         }
       }
 
@@ -243,6 +360,11 @@ export function usePaginatedFeed({
     setServiceUnavailable(false);
     setCursor(null);
     setStopReason(null);
+    setCursorError(null);
+    setCached(false);
+    setCachePartial(false);
+    emptyAppendStreakRef.current = 0;
+    emptyAppendPausedRef.current = false;
   }, [setCursor]);
 
   return {
@@ -268,6 +390,12 @@ export function usePaginatedFeed({
     setCursor,
     stopReason,
     setStopReason,
+    cursorError,
+    setCursorError,
+    cached,
+    setCached,
+    cachePartial,
+    setCachePartial,
     loadPage,
     clear,
   };

@@ -114,6 +114,13 @@ export function VaultPanel() {
               await resyncAutomation(cleared);
               setMessage('Vault cleared. Rotation will use remote URLs again.');
             } catch (error) {
+              if (error?.code === 'VAULT_CLEAR_PARTIAL' && error.manifest) {
+                // Partial clear: remaining entries stay in the
+                // manifest (stats + Clear button stay accurate) and
+                // Clear retries just the rest.
+                setManifest(error.manifest);
+                await resyncAutomation(error.manifest);
+              }
               setMessage(error?.message || 'Could not clear the vault.');
             } finally {
               setBusy(false);
