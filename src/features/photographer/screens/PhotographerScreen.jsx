@@ -173,7 +173,7 @@ export function PhotographerScreen({ route, navigation }) {
     page < FEED_MAX_PAGE;
 
   const loadPage = useCallback(
-    async (targetPage, replace) => {
+    async (targetPage, replace, refresh = false) => {
       if (!provider || !photographerId) {
         feed.setLoading(false);
         setError('This creator profile is unavailable.');
@@ -197,6 +197,7 @@ export function PhotographerScreen({ route, navigation }) {
             pageSize: FEED_PAGE_SIZE,
             photographer: seed,
             cursor: requestCursor,
+            refresh: refresh && replace,
           }),
       });
     },
@@ -370,7 +371,7 @@ export function PhotographerScreen({ route, navigation }) {
             title="Retry for complete results"
             variant="glass"
             size="sm"
-            onPress={() => loadPage(1, true)}
+            onPress={() => loadPage(1, true, true)}
             style={{ marginTop: theme.spacing.xs, alignSelf: 'flex-start' }}
           />
         </View>
@@ -390,7 +391,7 @@ export function PhotographerScreen({ route, navigation }) {
             size="sm"
             onPress={() =>
               cursorError.restartRequired
-                ? loadPage(1, true)
+                ? loadPage(1, true, true)
                 : loadPage(page + 1, false)
             }
             style={{ marginTop: theme.spacing.xs, alignSelf: 'flex-start' }}
@@ -418,7 +419,7 @@ export function PhotographerScreen({ route, navigation }) {
         title: 'Could not load this creator',
         body: error,
         actionTitle: 'Retry',
-        onAction: () => loadPage(1, true),
+        onAction: () => loadPage(1, true, true),
         secondaryActionTitle:
           canLoadMore && !footerError ? 'Load more results' : undefined,
         onSecondaryAction: () => loadPage(page + 1, false),
@@ -441,7 +442,7 @@ export function PhotographerScreen({ route, navigation }) {
           ? `No ${providerName} results match this creator right now.`
           : `This creator has no wallpapers WallSync can show on ${providerName} right now.`,
       actionTitle: 'Retry',
-      onAction: () => loadPage(1, true),
+      onAction: () => loadPage(1, true, true),
       secondaryActionTitle:
         canLoadMore && !footerError ? 'Load more results' : undefined,
       onSecondaryAction: () => loadPage(page + 1, false),
@@ -472,7 +473,7 @@ export function PhotographerScreen({ route, navigation }) {
             size="sm"
             onPress={() =>
               cursorError?.restartRequired
-                ? loadPage(1, true)
+                ? loadPage(1, true, true)
                 : loadPage(page + 1, false)
             }
             style={{ marginTop: theme.spacing.sm }}

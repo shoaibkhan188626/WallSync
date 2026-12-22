@@ -605,6 +605,7 @@ export async function fetchPhotographerWallpapers({
   pageSize = 20,
   photographer = null,
   cursor = null,
+  refresh = false,
 } = {}) {
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
@@ -624,7 +625,14 @@ export async function fetchPhotographerWallpapers({
     }
     const blocked = cooldownError();
     if (blocked) throw blocked;
-    const params = buildFilterParams({ page, pageSize, cursor });
+    const params = buildFilterParams({
+      page,
+      pageSize,
+      cursor,
+      // WS44: manual retry/refresh bypasses cached provider
+      // failure; appends (cursor present) never refresh.
+      refresh: Boolean(refresh) && !cursor,
+    });
     const response = await apiRequest(
       `/v1/photographers/${encodeURIComponent(
         providerSegment,

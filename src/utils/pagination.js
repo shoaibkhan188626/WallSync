@@ -72,13 +72,12 @@ const CONTINUABLE_STOP_REASONS = new Set([
   STOP_REASONS.DEPTH_LIMIT,
 ]);
 
-// Opaque but bounded. The backend now tokenizes continuation
-// state above its 8192-char inline limit (limits.maxCursorLength)
-// and 400s CURSOR_TOO_LARGE past it; the frontend cap stays at
-// 32768 so cursors issued by older backends are still attempted
-// once and surface that explicit restart error instead of being
-// silently dropped here. The previous 4096 cap silently dropped
-// valid backend cursors and restarted feeds.
+// Opaque but bounded. WS46: align exactly with the backend
+// limits.maxCursorLength (8192). The backend tokenizes larger
+// continuation state server-side, so accepting 8193..32768 here
+// only deferred failure to a backend CURSOR_TOO_LARGE after the
+// request; now it surfaces locally as the same explicit restart
+// state without replaying an unacceptable token.
 // Short server-side opaque tokens (the backend fallback when a
 // state cursor would be too large) are accepted exactly like long
 // cursors: no minimum length, no format/charset judgement, in any
@@ -86,7 +85,7 @@ const CONTINUABLE_STOP_REASONS = new Set([
 // NOT silently treated as absent (that restarted pagination from
 // page 1 with duplicates): it surfaces as an explicit cursorError
 // state the screens show with a refresh/retry affordance.
-export const MAX_CURSOR_LENGTH = 32768;
+export const MAX_CURSOR_LENGTH = 8192;
 
 export const CURSOR_TOO_LARGE_MESSAGE =
   'WallSync could not continue this feed because the continuation token was too large. Refresh to start a fresh set — results already shown are unchanged.';

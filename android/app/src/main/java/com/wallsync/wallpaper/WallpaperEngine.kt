@@ -409,9 +409,30 @@ internal object WallpaperEngine {
    */
   data class VaultClearResult(
     val deleted: List<String>,
-    val failed: List<VaultClearFailure>
+    val failed: List<VaultClearFailure>,
+    val enumerationError: String? = null
   ) {
-    val complete: Boolean get() = failed.isEmpty()
+    val complete: Boolean get() = failed.isEmpty() && enumerationError == null
+  }
+
+  /**
+   * WS45 shared vault enumeration: absent directory is genuinely
+   * empty; an existing non-directory or listFiles() == null is
+   * unreadable and throws, never empty success.
+   */
+  private fun enumerateVaultFiles(dir: File): List<File> {
+    if (!dir.exists()) return emptyList()
+    if (!dir.isDirectory) {
+      throw WallpaperException(
+        "VAULT_UNREADABLE",
+        "Vault storage exists but is not a readable directory."
+      )
+    }
+    return dir.listFiles()?.toList()
+      ?: throw WallpaperException(
+        "VAULT_UNREADABLE",
+        "Vault directory could not be listed."
+      )
   }
 
   private fun vaultDir(context: Context): File =
@@ -587,12 +608,12 @@ internal object WallpaperEngine {
   private fun recoverVaultFilesLocked(context: Context) {
     val dir = File(context.filesDir, "vault")
     if (!dir.isDirectory) return
-    val files = dir.listFiles()?.filter { it.isFile } ?: return
+    val files = enumerateVaultFiles(dir).filter { it.isFile }
     // Interrupted downloads/replacements: scratch, never a main.
     files
       .filter { it.name.contains(".tmp-") || it.name.endsWith(".tmp") }
       .forEach { it.delete() }
-    val remaining = dir.listFiles()?.filter { it.isFile } ?: return
+    val remaining = enumerateVaultFiles(dir).filter { it.isFile }
     val groups = remaining.groupBy { it.name.substringBefore('.') }
     for ((base, group) in groups) {
       try {
@@ -753,12 +774,14 @@ internal object WallpaperEngine {
       // only now that the new copy is verified and in place.
       // The target's own .backup companion is kept.
       val keepBackup = File(dir, "${target.name}.backup")
-      dir.listFiles { f ->
-        f.isFile &&
-          f.name.substringBefore('.') == base &&
-          f != target &&
-          f != keepBackup
-      }?.forEach { it.delete() }
+      enumerateVaultFiles(dir)
+        .filter { f ->
+          f.isFile &&
+            f.name.substringBefore('.') == base &&
+            f != target &&
+            f != keepBackup
+        }
+        .forEach { it.delete() }
         managedFileOf(target)
       }
     }
@@ -788,22 +811,22 @@ internal object WallpaperEngine {
       } catch (_: Exception) {
       }
       val dir = File(context.filesDir, "vault")
-      if (!dir.isDirectory) {
+      if (!dir.exists()) {
         emptyList()
       } else {
       // Backup/scratch/quarantine companions are not vault
       // copies: only real mains are listed. A main that no
       // longer decodes (and could not be healed) stays listed
       // with zero dimensions so JS can plan a re-download.
-        dir.listFiles { f ->
-          f.isFile &&
-            !f.name.contains(".tmp-") &&
-            !f.name.contains(".bak-") &&
-            !f.name.endsWith(".backup") &&
-            !f.name.endsWith(".quarantine")
-        }
-          ?.map { managedFileOf(it) }
-          ?: emptyList()
+        enumerateVaultFiles(dir)
+          .filter { f ->
+            f.isFile &&
+              !f.name.contains(".tmp-") &&
+              !f.name.contains(".bak-") &&
+              !f.name.endsWith(".backup") &&
+              !f.name.endsWith(".quarantine")
+          }
+          .map { managedFileOf(it) }
       }
     }
   }
@@ -825,15 +848,19 @@ internal object WallpaperEngine {
       // so JS keeps the entry (and its tombstone rollback) for a
       // later retry instead of counting it pruned.
       val base = target.name.substringBefore('.')
-      val companions = dir.listFiles { f ->
-        f.isFile &&
-          f != target &&
-          f.name.substringBefore('.') == base &&
-          (f.name.endsWith(".backup") ||
-            f.name.endsWith(".quarantine") ||
-            f.name.contains(".bak-") ||
-            f.name.contains(".tmp-"))
-      }?.toList() ?: emptyList()
+      val companions = try {
+        enumerateVaultFiles(dir).filter { f ->
+          f.isFile &&
+            f != target &&
+            f.name.substringBefore('.') == base &&
+            (f.name.endsWith(".backup") ||
+              f.name.endsWith(".quarantine") ||
+              f.name.contains(".bak-") ||
+              f.name.contains(".tmp-"))
+        }
+      } catch (_: Exception) {
+        return@synchronized false
+      }
       var ok = !target.exists() || target.delete()
       for (companion in companions) {
         if (companion.exists() && !companion.delete()) ok = false
@@ -852,7 +879,15 @@ internal object WallpaperEngine {
       // come back on the next recovery pass.
       val deleted = mutableListOf<String>()
       val failed = mutableListOf<VaultClearFailure>()
-      val files = dir.listFiles()?.toList() ?: emptyList()
+      val files = try {
+        enumerateVaultFiles(dir)
+      } catch (e: Exception) {
+        return@synchronized VaultClearResult(
+          emptyList(),
+          emptyList(),
+          e.message ?: "Vault directory could not be listed."
+        )
+      }
       for (file in files) {
         try {
           if (!file.exists() || file.delete()) {

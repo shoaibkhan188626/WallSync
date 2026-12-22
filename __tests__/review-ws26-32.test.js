@@ -1,6 +1,6 @@
 /**
  * WS26-32 frontend parts. P0 Unsplash download endpoint untouched.
- * (1) cursor limit 32768 + short server token fallback
+ * (1) cursor limit (8192 after WS46) + short server token fallback
  * (2) oversized cursor explicit state, no silent restart
  * (3) photographer continuable via cursor like Discover
  * (4) empty budget append advances, bounded, no infinite loop
@@ -45,11 +45,11 @@ const paramsOfCall = call => new URLSearchParams(call[0].split('?')[1]);
 describe('WS26 cursor limit + short server token fallback', () => {
   beforeEach(() => apiRequest.mockReset());
 
-  test('limit aligns to backend 32768; 4097..32768 cursors accepted', () => {
-    expect(MAX_CURSOR_LENGTH).toBe(32768);
+  test('limit aligns to backend 8192; 8193 rejected (WS46)', () => {
+    expect(MAX_CURSOR_LENGTH).toBe(8192);
     expect(normalizeCursor('x'.repeat(4097))).toHaveLength(4097);
-    expect(normalizeCursor('x'.repeat(32768))).toHaveLength(32768);
-    expect(normalizeCursor('x'.repeat(32769))).toBeNull();
+    expect(normalizeCursor('x'.repeat(8192))).toHaveLength(8192);
+    expect(normalizeCursor('x'.repeat(8193))).toBeNull();
   });
 
   test('short opaque tokens accepted equally, any spelling', async () => {

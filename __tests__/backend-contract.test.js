@@ -143,7 +143,7 @@ describe('backend contract fixtures (copied verbatim from backend)', () => {
       });
       if (body.meta?.nextCursor) {
         // Backend cursors (incl. short server tokens) are accepted
-        // verbatim up to the shared 32768 limit and continue the
+        // verbatim up to the shared 8192 limit and continue the
         // feed — depth-limit included (per-request bound).
         expect(body.meta.nextCursor.length).toBeLessThanOrEqual(
           MAX_CURSOR_LENGTH,

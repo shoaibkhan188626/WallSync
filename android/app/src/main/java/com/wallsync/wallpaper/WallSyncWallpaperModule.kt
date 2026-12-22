@@ -181,6 +181,7 @@ class WallSyncWallpaperModule(
         putInt("deletedCount", result.deleted.size)
         putInt("failedCount", result.failed.size)
         putBoolean("complete", result.complete)
+        result.enumerationError?.let { putString("enumerationError", it) }
       }
     }
   }

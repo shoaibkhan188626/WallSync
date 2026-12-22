@@ -58,7 +58,12 @@ function notifyVaultManifest(manifest) {
  */
 export function normalizeNativeClearResult(result) {
   if (!result || typeof result !== 'object') return null;
-  if (!Array.isArray(result.deleted) && !Array.isArray(result.failed)) {
+  if (
+    !Array.isArray(result.deleted) &&
+    !Array.isArray(result.failed) &&
+    typeof result.complete !== 'boolean' &&
+    !result.enumerationError
+  ) {
     return null;
   }
   const pathOf = value =>
@@ -79,7 +84,20 @@ export function normalizeNativeClearResult(result) {
         'Native delete failed for this file.',
     });
   }
-  return { deleted, failed, complete: failed.length === 0 };
+  const enumerationError =
+    typeof result.enumerationError === 'string' && result.enumerationError
+      ? result.enumerationError
+      : null;
+  return {
+    deleted,
+    failed,
+    enumerationError,
+    // WS45: an empty deleted/failed pair is only complete when
+    // native explicitly verified enumeration. complete:false (or
+    // an enumeration error) is unverified, never empty success.
+    complete:
+      result.complete === true && failed.length === 0 && !enumerationError,
+  };
 }
 
 // Factory for unit tests; default instance binds the storage module + native.
@@ -525,11 +543,19 @@ export function createVaultService({
         noteFailure(failure.path, failure.message);
       }
     }
+    const provenDeletedPaths = new Set(structured?.deleted || []);
+    let unverifiedReason = null;
+    if (structured && !structured.complete && !structured.failed.length) {
+      unverifiedReason =
+        structured.enumerationError ||
+        'Native vault clear could not verify that every file was removed.';
+    }
 
     // Verify what actually remains; unknown listing = unknown, and
     // a failed/unavailable native clear with entries present is a
     // partial failure, never a claimed success.
     let remainingPaths = null;
+    let listingError = null;
     if (
       platformOS === 'android' &&
       nativeModule &&
@@ -539,35 +565,58 @@ export function createVaultService({
         const listed = await nativeModule.listVault();
         if (Array.isArray(listed)) {
           remainingPaths = listed.map(f => f?.path).filter(Boolean);
+        } else {
+          listingError = new Error('Native vault listing was unavailable.');
         }
-      } catch {
-        remainingPaths = null;
+      } catch (error) {
+        listingError = error;
       }
     }
-    if (remainingPaths === null && !structured) {
-      // No native module at all (non-native/test surface): the
-      // manifest is the only layer, clear it as before. A present
-      // but broken/unavailable native clear is partial, below.
-      // Native clear succeeded but listing is unavailable: trust
-      // the clear (previous behaviour), manifest empties below.
-      if (nativeModule && (!canNativeClear || nativeClearError)) {
-        for (const entry of entries) {
-          noteFailure(
-            entry.path,
-            nativeClearError?.message ||
-              'Native vault clear is unavailable on this device.',
-          );
+    if (remainingPaths !== null) {
+      for (const entry of entries) {
+        if (!remainingPaths.includes(entry.path)) {
+          provenDeletedPaths.add(entry.path);
         }
       }
-    } else {
-      // Per-file retry for whatever native clear left behind:
-      // listed mains (including files with no manifest entry) and
-      // structured failures (including companions). A retry that
-      // succeeds clears that file's failure; one that fails keeps
-      // the structured/native reason.
-      const retryPaths = [
-        ...new Set([...(remainingPaths || []), ...failureByPath.keys()]),
-      ];
+    } else if (nativeModule && platformOS === 'android') {
+      // WS45: legacy true / empty structured result + listing
+      // failure used to erase the manifest unverified. Entries
+      // not proven deleted by a structured result stay unresolved
+      // unless a per-entry delete below proves removal.
+      const unresolved = entries.filter(
+        entry => !provenDeletedPaths.has(entry.path),
+      );
+      if (unresolved.length && (!structured || !structured.complete)) {
+        unverifiedReason =
+          unverifiedReason ||
+          listingError?.message ||
+          nativeClearError?.message ||
+          'Native vault clear could not be verified.';
+      }
+      if (!canNativeClear || nativeClearError) {
+        unverifiedReason =
+          unverifiedReason ||
+          nativeClearError?.message ||
+          'Native vault clear is unavailable on this device.';
+      }
+    }
+
+    // Per-file retry for listed mains, structured failures, and
+    // (when listing is unknown) manifest entries not proven gone.
+    // deleteVaultEntry also removes companions, so success is
+    // proof for that entry; failure preserves it below.
+    const retryPaths = [
+      ...new Set([
+        ...(remainingPaths || []),
+        ...failureByPath.keys(),
+        ...(remainingPaths === null
+          ? entries
+              .filter(entry => !provenDeletedPaths.has(entry.path))
+              .map(entry => entry.path)
+          : []),
+      ]),
+    ];
+    if (nativeModule && platformOS === 'android') {
       for (const remainingPath of retryPaths) {
         try {
           if (typeof nativeModule.deleteVaultEntry !== 'function') {
@@ -578,10 +627,24 @@ export function createVaultService({
             throw new Error('Native delete returned false');
           }
           failureByPath.delete(remainingPath);
+          provenDeletedPaths.add(remainingPath);
         } catch (error) {
           if (!failureByPath.has(remainingPath)) {
-            noteFailure(remainingPath, error?.message || 'Delete failed');
+            noteFailure(
+              remainingPath,
+              unverifiedReason || error?.message || 'Delete failed',
+            );
           }
+        }
+      }
+    }
+    // Any entry still not proven deleted after an unverified
+    // clear/listing is a recoverable partial failure, even when
+    // native reported no per-file failures.
+    if (unverifiedReason) {
+      for (const entry of entries) {
+        if (!provenDeletedPaths.has(entry.path)) {
+          noteFailure(entry.path, unverifiedReason);
         }
       }
     }
@@ -625,6 +688,8 @@ export function createVaultService({
     error.remaining = failures.length;
     // Structured per-file detail from native, when it reported it.
     error.deleted = structured ? structured.deleted : null;
+    error.unverified = Boolean(unverifiedReason);
+    error.enumerationError = structured?.enumerationError || null;
     throw error;
   }
 

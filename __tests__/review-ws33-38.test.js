@@ -722,6 +722,7 @@ describe('WS37 native clear structured result', () => {
       deleted: ['/data/vault/a.jpg'],
       failed: [{ path: '/data/vault/b.jpg', message: 'locked' }],
       complete: false,
+      enumerationError: null,
     });
   });
 
