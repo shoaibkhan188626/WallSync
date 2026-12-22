@@ -193,3 +193,34 @@ describe('usePaginatedFeed', () => {
     expect(harnessRef.feed.loadingMore).toBe(false);
   });
 });
+
+describe('failed append preservation', () => {
+  test('fetchFailed append keeps items/page/hasMore and sets loadMoreError; retry same page succeeds', async () => {
+    const ref = harness();
+    await act(async () => { await ref.feed.loadPage({ fetchPage: async () => page(['a']) }); });
+    await act(async () => {
+      await ref.feed.loadPage({ targetPage: 2, replace: false, fetchPage: async () => page([], { fetchFailed: true, warning: 'down', meta: { hasMore: false } }) });
+    });
+    expect(ref.feed.items.map(i=>i.id)).toEqual(['a']);
+    expect(ref.feed.page).toBe(1);
+    expect(ref.feed.hasMore).toBe(true);
+    expect(ref.feed.loadMoreError).toBe('down');
+    await act(async () => {
+      await ref.feed.loadPage({ targetPage: ref.feed.page + 1, replace: false, fetchPage: async () => page(['b'], { meta:{hasMore:false} }) });
+    });
+    expect(ref.feed.items.map(i=>i.id)).toEqual(['a','b']);
+    expect(ref.feed.page).toBe(2);
+    expect(ref.feed.loadMoreError).toBeNull();
+  });
+  test('thrown append preserves state and sets loadMoreError', async () => {
+    const ref = harness();
+    await act(async () => { await ref.feed.loadPage({ fetchPage: async () => page(['a']) }); });
+    await act(async () => {
+      await expect(ref.feed.loadPage({ targetPage: 2, replace: false, fetchPage: async () => { throw new Error('offline'); } })).rejects.toThrow('offline');
+    });
+    expect(ref.feed.page).toBe(1);
+    expect(ref.feed.hasMore).toBe(true);
+    expect(ref.feed.loadMoreError).toBe('offline');
+    expect(ref.feed.loadingMore).toBe(false);
+  });
+});

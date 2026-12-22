@@ -43,6 +43,10 @@ export function usePaginatedFeed({
   const [isOfflineFallback, setIsOfflineFallback] = useState(false);
   const [fetchFailed, setFetchFailed] = useState(false);
   const [warning, setWarning] = useState(null);
+  const [partial, setPartial] = useState(false);
+  const [providerWarnings, setProviderWarnings] = useState([]);
+  const [serviceUnavailable, setServiceUnavailable] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState(null);
   const requestSeqRef = useRef(0);
 
   // Latest callbacks without changing loadPage identity, so screen
@@ -59,6 +63,9 @@ export function usePaginatedFeed({
       manageLoading = true,
     }) => {
       const seq = ++requestSeqRef.current;
+      if (!replace) {
+        setLoadMoreError(null);
+      }
       optionsRef.current.onStart?.({ targetPage, replace });
       if (manageLoading) {
         if (replace) {
@@ -72,10 +79,20 @@ export function usePaginatedFeed({
       try {
         result = await fetchPage(targetPage);
       } catch (error) {
-        if (manageLoading && seq === requestSeqRef.current) {
-          setLoading(false);
-          setLoadingMore(false);
-          setFetchFailed(true);
+        if (seq === requestSeqRef.current && !isStale?.()) {
+          if (manageLoading) {
+            setLoading(false);
+            setLoadingMore(false);
+          }
+          if (replace) {
+            setFetchFailed(true);
+          } else {
+            // Preserve items/page/hasMore: retry must request this
+            // same failed page, not skip past it.
+            setLoadMoreError(
+              error?.message || 'Could not load more wallpapers.',
+            );
+          }
         }
         throw error;
       }
@@ -89,6 +106,20 @@ export function usePaginatedFeed({
         replace,
       });
       if (applyDefault !== false) {
+        setPartial(Boolean(result.partial));
+        setProviderWarnings(result.providerWarnings || []);
+        setServiceUnavailable(Boolean(result.serviceUnavailable));
+        if (!replace && result.fetchFailed) {
+          // Failed append (including partial-empty): keep the loaded
+          // grid and last successful page/hasMore exactly as they
+          // were, and expose an inline footer retry for targetPage.
+          setLoadMoreError(
+            result.warning || 'Could not load more wallpapers.',
+          );
+          setFetchFailed(false);
+          setWarning(null);
+        } else {
+        setLoadMoreError(null);
         setIsOfflineFallback(Boolean(result.isOfflineFallback));
         setFetchFailed(Boolean(result.fetchFailed));
         setWarning(result.warning || null);
@@ -118,6 +149,7 @@ export function usePaginatedFeed({
                 page: targetPage,
               }),
         );
+        }
       }
 
       if (manageLoading) {
@@ -144,6 +176,10 @@ export function usePaginatedFeed({
     setHasMore(false);
     setLoading(false);
     setLoadingMore(false);
+    setLoadMoreError(null);
+    setPartial(false);
+    setProviderWarnings([]);
+    setServiceUnavailable(false);
   }, []);
 
   return {
@@ -160,6 +196,11 @@ export function usePaginatedFeed({
     isOfflineFallback,
     fetchFailed,
     warning,
+    partial,
+    providerWarnings,
+    serviceUnavailable,
+    loadMoreError,
+    setLoadMoreError,
     loadPage,
     clear,
   };

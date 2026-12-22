@@ -35,6 +35,26 @@ function noteRateLimit(error) {
     rateLimitedUntil = Date.now() + wait * 1000;
   }
 }
+export function classifyPartialResponse(response) {
+  const meta = response?.meta || {};
+  const providerWarnings = Array.isArray(meta.providerWarnings)
+    ? meta.providerWarnings
+    : Array.isArray(response?.providerWarnings)
+      ? response.providerWarnings
+      : [];
+  const partial = Boolean(meta.partial ?? response?.partial ?? providerWarnings.length);
+  const attempted = Number(
+    meta.providersAttempted ?? meta.providerCount ?? meta.providersTotal,
+  );
+  const failed = Number(meta.providersFailed ?? providerWarnings.length);
+  const allProvidersFailed = Boolean(
+    meta.allProvidersFailed ??
+      response?.allProvidersFailed ??
+      (partial && attempted > 0 && failed >= attempted),
+  );
+  return { partial, providerWarnings, allProvidersFailed };
+}
+
 function errorResult({ error, page, fallbackItems }) {
   noteRateLimit(error);
   const isValidation = error?.status === 400;
@@ -45,6 +65,10 @@ function errorResult({ error, page, fallbackItems }) {
     // Explicit so empty-state copy can tell "fetch failed" apart
     // from a genuinely empty filtered result (see feedState.js).
     fetchFailed: true,
+    partial: false,
+    providerWarnings: [],
+    allProvidersFailed: false,
+    serviceUnavailable: false,
     isOfflineFallback: !isValidation,
     warning: friendlyApiMessage(error),
     retryAfterSeconds: error?.retryAfterSeconds || null,
@@ -106,12 +130,31 @@ async function fetchFeed({ path, params, timeoutMs, page, fallbackItems }) {
     const response = await apiRequest(`${path}?${params.toString()}`, {
       timeoutMs,
     });
-    // Legitimate empty results stay empty; fallback is error-only.
+    const items = response.data || [];
+    const { partial, providerWarnings, allProvidersFailed } =
+      classifyPartialResponse(response);
+    const partialEmpty = partial && items.length === 0;
+    // A partial empty response is not evidence that nothing matches:
+    // providers that could have answered did not. Surface it through
+    // the existing fetch-failed/retry empty state, centrally, rather
+    // than letting Discover/Search render "no matches". Partial with
+    // results stays usable, with a subtle warning.
     return {
-      items: response.data || [],
+      items,
       meta: response.meta || {},
-      fetchFailed: false,
+      partial,
+      providerWarnings,
+      allProvidersFailed,
+      serviceUnavailable: partialEmpty && allProvidersFailed,
+      fetchFailed: partialEmpty,
       isOfflineFallback: false,
+      warning: allProvidersFailed && partialEmpty
+        ? 'Wallpaper sources are temporarily unavailable — please retry.'
+        : partialEmpty
+          ? 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
+          : partial
+            ? 'Some sources are unavailable right now, so results may be incomplete.'
+            : undefined,
     };
   } catch (error) {
     return errorResult({ error, page, fallbackItems: fallbackItems() });

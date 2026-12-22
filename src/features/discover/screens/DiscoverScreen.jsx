@@ -82,6 +82,9 @@ export function DiscoverScreen({ navigation }) {
     isOfflineFallback,
     fetchFailed,
     warning,
+    partial,
+    serviceUnavailable,
+    loadMoreError,
   } = feed;
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [switchingFeed, setSwitchingFeed] = useState(false);
@@ -238,7 +241,15 @@ export function DiscoverScreen({ navigation }) {
   }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
 
   const handleEndReached = useCallback(async () => {
-    if (loadingInitial || loadingMore || refreshing || !hasMore || page >= FEED_MAX_PAGE) {
+    if (
+      loadingInitial ||
+      switchingFeed ||
+      loadingMore ||
+      refreshing ||
+      loadMoreError ||
+      !hasMore ||
+      page >= FEED_MAX_PAGE
+    ) {
       return;
     }
     setLoadingMore(true);
@@ -253,8 +264,10 @@ export function DiscoverScreen({ navigation }) {
     setLoadingMore(false);
   }, [
     loadingInitial,
+    switchingFeed,
     loadingMore,
     refreshing,
+    loadMoreError,
     hasMore,
     selectedCategory,
     selectedTone,
@@ -277,7 +290,12 @@ export function DiscoverScreen({ navigation }) {
     selectedTone !== 'all' ||
     Boolean(selectedColor) ||
     selectedProvider !== 'all';
-  const emptyState = resolveEmptyFeedState({ fetchFailed, hasFilter });
+  const emptyState = resolveEmptyFeedState({
+    fetchFailed,
+    hasFilter,
+    partial,
+    serviceUnavailable,
+  });
 
   const { openWallpaperActions, actionSheetProps } =
     useWallpaperActions(navigation);
@@ -393,14 +411,41 @@ export function DiscoverScreen({ navigation }) {
   );
 
   const renderFooter = () => {
-    if (!loadingMore) {
-      return null;
+    if (loadingMore) {
+      return (
+        <View style={styles.footerLoader}>
+          <ActivityIndicator size="small" color={theme.colors.primary} />
+        </View>
+      );
     }
-    return (
-      <View style={styles.footerLoader}>
-        <ActivityIndicator size="small" color={theme.colors.primary} />
-      </View>
-    );
+    if (loadMoreError) {
+      return (
+        <View style={styles.footerLoader}>
+          <AppText variant="caption" color="warning" align="center">
+            {loadMoreError}
+          </AppText>
+          <AppButton
+            title="Retry loading more"
+            variant="glass"
+            size="sm"
+            onPress={async () => {
+              setLoadingMore(true);
+              await loadFeed({
+                targetCategory: selectedCategory,
+                targetTone: selectedTone,
+                targetColor: selectedColor,
+                targetProvider: selectedProvider,
+                targetPage: page + 1,
+                replace: false,
+              });
+              setLoadingMore(false);
+            }}
+            style={{ marginTop: theme.spacing.sm }}
+          />
+        </View>
+      );
+    }
+    return null;
   };
 
   return (

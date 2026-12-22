@@ -26,6 +26,7 @@ import {
 import {
   ScreenContainer,
   ScreenHeader,
+  AppButton,
   SectionHeader,
   GlassCard,
   AppText,
@@ -62,6 +63,9 @@ export function SearchScreen({ navigation }) {
     isOfflineFallback,
     fetchFailed,
     warning,
+    partial,
+    serviceUnavailable,
+    loadMoreError,
   } = feed;
   const { loadPage: feedLoadPage, clear: feedClear } = feed;
   const listRef = useRef(null);
@@ -120,7 +124,7 @@ export function SearchScreen({ navigation }) {
   }, [runSearch]);
 
   const handleEndReached = () => {
-    if (loading || loadingMore || !hasMore || page >= FEED_MAX_PAGE) {
+    if (loading || loadingMore || loadMoreError || !hasMore || page >= FEED_MAX_PAGE) {
       return;
     }
     runSearch({ targetPage: page + 1, replace: false });
@@ -275,7 +279,7 @@ export function SearchScreen({ navigation }) {
             {!hasActiveFilter
               ? 'Search across verified photography APIs'
               : fetchFailed
-                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true }).title
+                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).title
                 : 'No matching wallpapers found'}
           </AppText>
 
@@ -287,23 +291,48 @@ export function SearchScreen({ navigation }) {
             {!hasActiveFilter
               ? 'Filter by category, source, tone or colour, or enter a subject above.'
               : fetchFailed
-                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true }).body
+                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).body
                 : 'Try clearing filters or broadening your search term.'}
           </AppText>
+          {hasActiveFilter && fetchFailed && (
+            <AppButton
+              title="Retry"
+              variant="glass"
+              size="sm"
+              onPress={() => runSearch({ targetPage: 1, replace: true })}
+              style={{ marginTop: theme.spacing.md }}
+            />
+          )}
         </View>
       </GlassCard>
     );
   };
 
   const renderFooter = () => {
-    if (!loadingMore) {
-      return null;
+    if (loadingMore) {
+      return (
+        <View style={styles.footerLoader}>
+          <ActivityIndicator size="small" color={theme.colors.primary} />
+        </View>
+      );
     }
-    return (
-      <View style={styles.footerLoader}>
-        <ActivityIndicator size="small" color={theme.colors.primary} />
-      </View>
-    );
+    if (loadMoreError) {
+      return (
+        <View style={styles.footerLoader}>
+          <AppText variant="caption" color="warning" align="center">
+            {loadMoreError}
+          </AppText>
+          <AppButton
+            title="Retry loading more"
+            variant="glass"
+            size="sm"
+            onPress={() => runSearch({ targetPage: page + 1, replace: false })}
+            style={{ marginTop: theme.spacing.sm }}
+          />
+        </View>
+      );
+    }
+    return null;
   };
 
   return (
