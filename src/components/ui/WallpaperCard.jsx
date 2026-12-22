@@ -1,5 +1,5 @@
 import React, { memo, useState } from 'react';
-import { View, Image, Pressable, StyleSheet } from 'react-native';
+import { View, Image, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
 import { Heart } from 'lucide-react-native';
 import { useTheme } from '../../hooks/useTheme';
 import { IMAGE_HEADERS } from '../../utils/constants';
@@ -24,6 +24,10 @@ function WallpaperCardComponent({
   // wallpaper starts from its preview again instead of a stale URI.
   const previewKey = `${wallpaper.id}|${source.previewUrl}`;
   const [fallbackKey, setFallbackKey] = useState(null);
+  // Loading placeholder keyed like the fallback: slow provider
+  // previews (ARTIC IIIF on-device) rendered as blank cards.
+  const [loadedKey, setLoadedKey] = useState(null);
+  const imageLoaded = loadedKey === previewKey;
   const imageUri =
     fallbackKey === previewKey && source.originalUrl
       ? source.originalUrl
@@ -83,6 +87,7 @@ function WallpaperCardComponent({
         resizeMode="cover"
         resizeMethod="resize"
         fadeDuration={0}
+        onLoad={() => setLoadedKey(previewKey)}
         onError={() => {
           if (
             imageUri !== source.originalUrl &&
@@ -90,10 +95,21 @@ function WallpaperCardComponent({
             source.originalUrl !== source.previewUrl
           ) {
             setFallbackKey(previewKey);
+          } else {
+            // No fallback left: stop the placeholder spinning.
+            setLoadedKey(previewKey);
           }
         }}
         style={StyleSheet.absoluteFill}
       />
+      {!imageLoaded && (
+        <View
+          style={[StyleSheet.absoluteFill, styles.loadingPlaceholder]}
+          accessibilityLabel="Loading wallpaper preview"
+        >
+          <ActivityIndicator size="small" color="rgba(244, 245, 248, 0.7)" />
+        </View>
+      )}
 
       <View style={styles.topRow}>
         <View
@@ -184,6 +200,10 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.9,
     transform: [{ scale: 0.985 }],
+  },
+  loadingPlaceholder: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   topRow: {
     flexDirection: 'row',

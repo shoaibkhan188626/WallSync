@@ -5,8 +5,11 @@ import {
   storage as defaultStorage,
   writeStoredJSON,
 } from './storage';
-import { wallpaperImageUrl } from '../utils/automation';
-import { normalizeVaultManifest, planVaultSync } from '../utils/vault';
+import {
+  normalizeVaultManifest,
+  planVaultSync,
+  vaultOriginalUrl,
+} from '../utils/vault';
 
 export const VAULT_MANIFEST_KEY = '@wallsync/vault_manifest_v1';
 
@@ -86,10 +89,24 @@ export function createVaultService({
       favoriteWallpapers,
       manifest,
       nativeFiles,
-      sourceUrlFor: wallpaperImageUrl,
+      sourceUrlFor: vaultOriginalUrl,
     });
 
     const next = { ...manifest };
+    if (nativeFiles) {
+      const byPath = new Map(nativeFiles.map(f => [f?.path, f]));
+      for (const [id, entry] of Object.entries(next)) {
+        const file = byPath.get(entry.path);
+        if (file && (Number(file.width) > 0 || Number(file.height) > 0)) {
+          next[id] = {
+            ...entry,
+            width: Number(file.width) > 0 ? Number(file.width) : entry.width,
+            height:
+              Number(file.height) > 0 ? Number(file.height) : entry.height,
+          };
+        }
+      }
+    }
     // Confirmed-missing files leave the active manifest before any
     // replacement download: if the download then fails, automation
     // falls back to the remote URL instead of a nonexistent file.
@@ -99,16 +116,21 @@ export function createVaultService({
     const total = plan.toDownload.length;
     for (let i = 0; i < plan.toDownload.length; i += 1) {
       const item = plan.toDownload[i];
-      const sourceUrl = wallpaperImageUrl(item);
+      const sourceUrl = vaultOriginalUrl(item);
       try {
         // Sequential on purpose: originals can be several MB each and
         // parallel downloads would hammer metered connections.
+        if (!sourceUrl) {
+          throw new Error('No original-resolution URL for this wallpaper');
+        }
         const result = await nativeModule.downloadToVault(item.id, sourceUrl);
         next[item.id] = {
           id: item.id,
           path: result.path,
           fileUri: result.fileUri,
           bytes: Number(result.bytes) || 0,
+          width: Number(result.width) > 0 ? Number(result.width) : null,
+          height: Number(result.height) > 0 ? Number(result.height) : null,
           downloadedAt: now(),
           sourceUrl,
         };

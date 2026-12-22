@@ -20,6 +20,10 @@ export function normalizeVaultManifest(raw) {
       downloadedAt:
         typeof entry.downloadedAt === 'string' ? entry.downloadedAt : null,
       sourceUrl: typeof entry.sourceUrl === 'string' ? entry.sourceUrl : null,
+      // Verified pixel dimensions of the stored file (native bounds
+      // decode), so "original" is checkable, not assumed from bytes.
+      width: Number(entry.width) > 0 ? Number(entry.width) : null,
+      height: Number(entry.height) > 0 ? Number(entry.height) : null,
     };
   }
   return out;
@@ -86,7 +90,9 @@ export function planVaultSync({
     if (entry && !filePresent) missingIds.push(item.id);
     if (entry && filePresent && !sourceChanged) {
       alreadyOffline.push(item.id);
-    } else if (sourceUrl) {
+    } else {
+      // Even with no usable source URL: the service reports it as a
+      // failed download instead of silently skipping the favourite.
       toDownload.push(item);
     }
   }
@@ -99,4 +105,16 @@ export function planVaultSync({
 export function vaultFileUriFor(manifest, wallpaperId) {
   const entry = normalizeVaultManifest(manifest)[wallpaperId];
   return entry ? entry.fileUri : null;
+}
+
+// Vault downloads use the original rendition ONLY. The generic
+// wallpaperImageUrl falls back to previewUrl, which would silently
+// store a thumbnail as the offline "original". Imported favourites
+// carry their file URI as originalUrl, so they still work; an item
+// with no original is reported as a failed download instead.
+export function vaultOriginalUrl(wallpaper) {
+  const url = wallpaper?.source?.originalUrl;
+  return typeof url === 'string' && /^(https?|file):\/\//i.test(url)
+    ? url
+    : null;
 }

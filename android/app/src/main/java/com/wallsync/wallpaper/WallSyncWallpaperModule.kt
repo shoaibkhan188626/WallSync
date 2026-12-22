@@ -118,6 +118,8 @@ class WallSyncWallpaperModule(
         putString("path", result.path)
         putString("fileUri", result.fileUri)
         putDouble("bytes", result.bytes.toDouble())
+        putInt("width", result.width)
+        putInt("height", result.height)
       }
     }
   }
@@ -131,6 +133,8 @@ class WallSyncWallpaperModule(
           putString("path", file.path)
           putString("fileUri", file.fileUri)
           putDouble("bytes", file.bytes.toDouble())
+          putInt("width", file.width)
+          putInt("height", file.height)
         })
       }
       array

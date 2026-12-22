@@ -96,6 +96,19 @@ class WallSyncAutomationModule(
         )
         putString("lastUrl", prefs.getString(AutomationStore.KEY_LAST_URL, null))
         putString("lastError", prefs.getString(AutomationStore.KEY_LAST_ERROR, null))
+        putString("lastTitle", prefs.getString(AutomationStore.KEY_LAST_TITLE, null))
+        putString(
+          "lastWallpaperId",
+          prefs.getString(AutomationStore.KEY_LAST_WALLPAPER_ID, null)
+        )
+        putString(
+          "lastProvider",
+          prefs.getString(AutomationStore.KEY_LAST_PROVIDER, null)
+        )
+        putString(
+          "lastPreviewUrl",
+          prefs.getString(AutomationStore.KEY_LAST_PREVIEW_URL, null)
+        )
         // Target of the stored payload, so JS history sync can record
         // which screens the last rotation applied to.
         putString(

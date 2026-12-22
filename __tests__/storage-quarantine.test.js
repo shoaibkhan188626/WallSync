@@ -197,7 +197,9 @@ describe('history/automation/vault versioned envelope', () => {
       '@wallsync/vault_manifest_v1': JSON.stringify({ a: entry }),
     });
     const svc = createVaultService({ storage: backend });
-    await expect(svc.loadManifest()).resolves.toEqual({ a: entry });
+    await expect(svc.loadManifest()).resolves.toEqual({
+      a: { ...entry, width: null, height: null },
+    });
     await svc.saveManifest({});
     expect(JSON.parse(backend.map.get('@wallsync/vault_manifest_v1'))).toEqual({
       v: 1,
