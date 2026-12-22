@@ -28,6 +28,7 @@ import { loadVaultManifest } from '../src/services/vaultService';
 jest.mock('../src/services/apiClient', () => ({ apiRequest: jest.fn() }));
 jest.mock('../src/services/vaultService', () => ({
   loadVaultManifest: jest.fn(),
+  loadVaultCleanup: jest.fn(async () => []),
   syncVault: jest.fn(),
   clearVault: jest.fn(),
 }));

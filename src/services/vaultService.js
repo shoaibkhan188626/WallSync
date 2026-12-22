@@ -28,6 +28,28 @@ export const VAULT_MANIFEST_BACKUP_KEY = `${VAULT_MANIFEST_KEY}.backup`;
 // never resurrect a deleted entry. See utils/vault.js.
 export const VAULT_TOMBSTONES_KEY = `${VAULT_MANIFEST_KEY}.tombstones`;
 export const VAULT_TOMBSTONES_BACKUP_KEY = `${VAULT_TOMBSTONES_KEY}.backup`;
+// Unresolved-clear journal (WS47): per-file deletions that failed
+// during a clear — including companion .backup files with no
+// manifest entry — persisted (with .backup mirror) so the retry
+// survives an app restart. Without it, a companion-only failure
+// emptied the manifest, the panel hid its Clear button, and the
+// leftover file became unretryable.
+export const VAULT_CLEANUP_KEY = `${VAULT_MANIFEST_KEY}.cleanup`;
+export const VAULT_CLEANUP_BACKUP_KEY = `${VAULT_CLEANUP_KEY}.backup`;
+
+export function normalizeVaultCleanup(value) {
+  const failures = Array.isArray(value?.failures) ? value.failures : [];
+  return {
+    failures: failures
+      .filter(failure => failure && typeof failure.path === 'string' && failure.path)
+      .map(failure => ({
+        id: failure.id || null,
+        path: failure.path,
+        message: failure.message || 'Delete failed',
+      })),
+    updatedAt: value?.updatedAt || null,
+  };
+}
 
 // Tiny pub/sub so AutomationPanel's payload context picks up manifest
 // changes made from the vault panel without a remount.
@@ -198,7 +220,15 @@ export function createVaultService({
       VAULT_TOMBSTONES_KEY,
       VAULT_TOMBSTONES_BACKUP_KEY,
     );
-    if (manifestPair.value === null || tombstonePair.value === null) {
+    const cleanupPair = await loadPair(
+      VAULT_CLEANUP_KEY,
+      VAULT_CLEANUP_BACKUP_KEY,
+    );
+    if (
+      manifestPair.value === null ||
+      tombstonePair.value === null ||
+      cleanupPair.value === null
+    ) {
       throw transientStorageError();
     }
     const rawManifest = normalizeVaultManifest(manifestPair.value);
@@ -209,7 +239,9 @@ export function createVaultService({
       // Tombstoned entries are deleted, whatever a stale
       // manifest/backup still claims.
       manifest: applyVaultTombstones(rawManifest, tombstones),
-      degraded: manifestPair.degraded || tombstonePair.degraded,
+      cleanup: normalizeVaultCleanup(cleanupPair.value),
+      degraded:
+        manifestPair.degraded || tombstonePair.degraded || cleanupPair.degraded,
     };
   }
 
@@ -244,6 +276,15 @@ export function createVaultService({
       VAULT_TOMBSTONES_BACKUP_KEY,
       normalized,
     );
+    return normalized;
+  }
+
+  async function saveCleanup(failures) {
+    const normalized = normalizeVaultCleanup({
+      failures,
+      updatedAt: now(),
+    });
+    await writePair(VAULT_CLEANUP_KEY, VAULT_CLEANUP_BACKUP_KEY, normalized);
     return normalized;
   }
 
@@ -609,6 +650,10 @@ export function createVaultService({
       ...new Set([
         ...(remainingPaths || []),
         ...failureByPath.keys(),
+        // WS47: leftovers journaled by an earlier clear (possibly
+        // before an app restart) retry here even when the
+        // manifest is already empty.
+        ...internal.cleanup.failures.map(failure => failure.path),
         ...(remainingPaths === null
           ? entries
               .filter(entry => !provenDeletedPaths.has(entry.path))
@@ -651,6 +696,7 @@ export function createVaultService({
     const failures = [...failureByPath.values()];
 
     if (!failures.length) {
+      await saveCleanup([]);
       return saveManifestInternal({});
     }
 
@@ -677,13 +723,24 @@ export function createVaultService({
       // partial error below still reports the true remainder.
     }
     const cleared = entries.length - remainingEntries.length;
+    // WS47: journal every unresolved path — companion-only
+    // failures have no manifest entry to keep the retry visible.
+    try {
+      await saveCleanup(failures);
+    } catch {
+      // Journal write failed too; the error below still carries
+      // the failures for this session's panel state.
+    }
     const error = new Error(
-      `Vault partially cleared: ${cleared} removed, ${failures.length} could not be deleted. Tap Clear vault to retry the rest.`,
+      remainingEntries.length === 0
+        ? `Vault cleared, but ${failures.length} leftover file${failures.length === 1 ? '' : 's'} could not be deleted. Tap Retry vault cleanup to try again.`
+        : `Vault partially cleared: ${cleared} removed, ${failures.length} could not be deleted. Tap Clear vault to retry the rest.`,
     );
     error.code = 'VAULT_CLEAR_PARTIAL';
     error.retryable = true;
     error.manifest = saved;
     error.failures = failures;
+    error.cleanupPending = failures;
     error.cleared = cleared;
     error.remaining = failures.length;
     // Structured per-file detail from native, when it reported it.
@@ -697,13 +754,15 @@ export function createVaultService({
   // observes a mid-clear/mid-sync manifest+tombstone pair).
   const loadManifest = () => enqueueVaultOperation(loadManifestInternal);
   const loadTombstones = () => enqueueVaultOperation(loadTombstonesInternal);
+  const loadCleanup = () =>
+    enqueueVaultOperation(async () => (await loadInternal()).cleanup.failures);
   const saveManifest = manifest =>
     enqueueVaultOperation(() => saveManifestInternal(manifest));
   const syncVault = (favoriteWallpapers, options) =>
     enqueueVaultOperation(() => syncVaultInternal(favoriteWallpapers, options));
   const clearVault = () => enqueueVaultOperation(clearVaultInternal);
 
-  return { loadManifest, loadTombstones, saveManifest, syncVault, clearVault };
+  return { loadManifest, loadTombstones, loadCleanup, saveManifest, syncVault, clearVault };
 }
 
 const defaultService = createVaultService({
@@ -713,5 +772,6 @@ const defaultService = createVaultService({
 });
 
 export const loadVaultManifest = defaultService.loadManifest;
+export const loadVaultCleanup = defaultService.loadCleanup;
 export const syncVault = defaultService.syncVault;
 export const clearVault = defaultService.clearVault;

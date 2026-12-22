@@ -12,6 +12,7 @@ import { useFavorites } from '../../../hooks/useFavorites';
 import { GlassCard, AppText, AppButton, Divider } from '../../../components';
 import {
   loadVaultManifest,
+  loadVaultCleanup,
   syncVault,
   clearVault,
 } from '../../../services/vaultService';
@@ -44,6 +45,10 @@ export function VaultPanel() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [message, setMessage] = useState('');
+  // WS47: unresolved clear leftovers (incl. companion files with
+  // no manifest entry), journaled by the service so the retry
+  // button survives manifest-empty and app restarts.
+  const [cleanupPending, setCleanupPending] = useState([]);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -63,8 +68,13 @@ export function VaultPanel() {
     setLoadError('');
     try {
       const loaded = await loadVaultManifest();
+      const pending =
+        typeof loadVaultCleanup === 'function'
+          ? await loadVaultCleanup().catch(() => [])
+          : [];
       if (!mountedRef.current) return;
       setManifest(loaded);
+      setCleanupPending(Array.isArray(pending) ? pending : []);
       setLoadStatus('ready');
     } catch (error) {
       if (!mountedRef.current) return;
@@ -159,6 +169,7 @@ export function VaultPanel() {
             try {
               const cleared = await clearVault();
               setManifest(cleared);
+              setCleanupPending([]);
               setLoadStatus('ready');
               setLoadError('');
               await resyncAutomation(cleared);
@@ -167,6 +178,11 @@ export function VaultPanel() {
               if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
                 setLoadStatus('unavailable');
                 setLoadError(error.message);
+              }
+              if (error?.code === 'VAULT_CLEAR_PARTIAL') {
+                setCleanupPending(
+                  error.cleanupPending || error.failures || [],
+                );
               }
               if (error?.code === 'VAULT_CLEAR_PARTIAL' && error.manifest) {
                 // Partial clear: remaining entries stay in the
@@ -211,6 +227,15 @@ export function VaultPanel() {
 
       <Divider spacing="md" />
 
+      {loadStatus === 'ready' && cleanupPending.length > 0 && (
+        <AppText
+          variant="caption"
+          color="textSecondary"
+          style={{ marginBottom: theme.spacing.sm }}>
+          {`${cleanupPending.length} leftover vault file${cleanupPending.length === 1 ? '' : 's'} could not be deleted earlier. Retry cleanup to remove ${cleanupPending.length === 1 ? 'it' : 'them'}.`}
+        </AppText>
+      )}
+
       {vaultUnavailable && (
         <AppButton
           title="Retry loading offline vault"
@@ -242,9 +267,12 @@ export function VaultPanel() {
         onPress={handleSync}
         accessibilityLabel="Download favourites for offline use"
       />
-      {loadStatus === 'ready' && stats.count > 0 && (
+      {loadStatus === 'ready' &&
+        (stats.count > 0 || cleanupPending.length > 0) && (
         <AppButton
-          title="Clear vault"
+          title={
+            stats.count > 0 ? 'Clear vault' : 'Retry vault cleanup'
+          }
           variant="ghost"
           disabled={busy}
           leftIcon={<Trash2 size={16} color={theme.colors.danger} />}
