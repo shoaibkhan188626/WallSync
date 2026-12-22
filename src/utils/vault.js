@@ -76,12 +76,14 @@ export function planVaultSync({
 
   const toDownload = [];
   const alreadyOffline = [];
+  const missingIds = [];
   for (const item of favorites) {
     const entry = current[item.id];
     const sourceUrl = sourceUrlFor ? sourceUrlFor(item) : null;
     const filePresent = entry && (presentPaths == null || presentPaths.has(entry.path));
     const sourceChanged =
       entry && sourceUrl && entry.sourceUrl && entry.sourceUrl !== sourceUrl;
+    if (entry && !filePresent) missingIds.push(item.id);
     if (entry && filePresent && !sourceChanged) {
       alreadyOffline.push(item.id);
     } else if (sourceUrl) {
@@ -90,7 +92,7 @@ export function planVaultSync({
   }
 
   const toPrune = Object.values(current).filter(entry => !seen.has(entry.id));
-  return { toDownload, alreadyOffline, toPrune };
+  return { toDownload, alreadyOffline, toPrune, missingIds };
 }
 
 // Local file URI for a wallpaper when the vault has it, else null.

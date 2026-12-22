@@ -68,7 +68,17 @@ export function usePaginatedFeed({
         }
       }
 
-      const result = await fetchPage(targetPage);
+      let result;
+      try {
+        result = await fetchPage(targetPage);
+      } catch (error) {
+        if (manageLoading && seq === requestSeqRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+          setFetchFailed(true);
+        }
+        throw error;
+      }
 
       if (seq !== requestSeqRef.current || isStale?.()) {
         return null;
