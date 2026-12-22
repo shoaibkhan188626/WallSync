@@ -9,9 +9,11 @@ import { classifyPartialResponse } from '../src/services/wallpaperApi';
 import {
   MAX_CURSOR_LENGTH,
   cursorErrorFromCode,
+  isPreserveCursorError,
   resolveFeedContinuation,
   resolveHasMore,
 } from '../src/utils/pagination';
+import { resolveEmptyFeedState } from '../src/utils/feedState';
 import { normalizePhotographerResponse } from '../src/utils/photographer';
 
 
@@ -80,13 +82,17 @@ function fixtureItems(body) {
 describe('backend contract fixtures (copied verbatim from backend)', () => {
   const files = contractFixtureFiles();
 
-  test('all five backend scenarios are present', () => {
+  test('all backend scenarios are present', () => {
     expect(files).toEqual([
+      'all-providers-failed.json',
       'cache-partial.json',
+      'cursor-expired.json',
+      'cursor-store-unavailable.json',
       'empty-budget.json',
       'feed-partial.json',
       'oversized-cursor-error.json',
       'photographer.json',
+      'refresh.json',
     ]);
   });
 
@@ -100,13 +106,25 @@ describe('backend contract fixtures (copied verbatim from backend)', () => {
 
     for (const { status, body } of fixture.responses) {
       if (status >= 400) {
-        // Error fixture: distinct cursor code maps to the explicit
-        // cursorError refresh state, never a silent restart.
-        expect(body.error.code).toBe('CURSOR_TOO_LARGE');
-        expect(cursorErrorFromCode(body.error.code)).toMatchObject({
-          code: 'CURSOR_TOO_LARGE',
-          retryable: true,
+        // Error fixture: frontend classification matches the
+        // backend error.details contract exactly — restart vs
+        // same-cursor retry is never guessed differently here.
+        const details = body.error.details;
+        expect(details).toBeTruthy();
+        const cursorError = cursorErrorFromCode(body.error.code, {
+          status,
+          hadCursor: true,
+          details,
         });
+        expect(cursorError).toMatchObject({
+          recoverable: details.recoverable,
+          restart: details.restart,
+          restartRequired: details.restart,
+          retryable: details.retryable,
+          action: details.action,
+          preserveCursor: !details.restart,
+        });
+        expect(isPreserveCursorError(cursorError)).toBe(!details.restart);
         continue;
       }
       const items = fixtureItems(body);
@@ -120,6 +138,8 @@ describe('backend contract fixtures (copied verbatim from backend)', () => {
         cursor: classified.cursor,
         stopReason: classified.stopReason,
         cursorError: classified.cursorError,
+        allProvidersFailed: classified.allProvidersFailed,
+        serviceUnavailable: classified.serviceUnavailable,
       });
       if (body.meta?.nextCursor) {
         // Backend cursors (incl. short server tokens) are accepted
@@ -209,6 +229,127 @@ describe('backend contract fixtures (copied verbatim from backend)', () => {
       expect(page2.hasMore).toBe(true);
       expect(page1.photographer).toMatchObject({ provider: 'artic' });
     }
+    if (fixture.scenario === 'all-providers-failed') {
+      const body = fixture.responses[0].body;
+      expect(body.data).toEqual([]);
+      expect(body.meta).toMatchObject({
+        allProvidersFailed: true,
+        stopReason: 'provider-failure',
+        hasMore: false,
+        nextCursor: null,
+      });
+      expect(body.meta.partial).toBeUndefined();
+      const classified = classifyPartialResponse(body);
+      // Complete failure: partial/service-unavailable surface,
+      // Retry only — never Load More progress, never no-matches.
+      expect(classified).toMatchObject({
+        partial: true,
+        allProvidersFailed: true,
+        serviceUnavailable: true,
+        stopReason: 'provider-failure',
+        cursor: null,
+        cursorError: null,
+      });
+      const continuation = resolveFeedContinuation({
+        meta: body.meta,
+        items: [],
+        pageSize: body.meta.pageSize,
+        page: body.meta.page,
+        partial: classified.partial,
+        allProvidersFailed: true,
+        serviceUnavailable: true,
+      });
+      expect(continuation).toMatchObject({ hasMore: false, cursor: null });
+      const empty = resolveEmptyFeedState({
+        fetchFailed: true,
+        partial: true,
+        allProvidersFailed: true,
+        serviceUnavailable: true,
+        hasMore: true,
+        page: 1,
+      });
+      expect(empty.kind).toBe('service-unavailable');
+      expect(empty.showRetry).toBe(true);
+      expect(empty.showLoadMore).toBe(false);
+    }
+    if (fixture.scenario === 'cursor-expired') {
+      const { status, body } = fixture.responses[0];
+      expect(status).toBe(400);
+      expect(body.error.code).toBe('CURSOR_EXPIRED');
+      const cursorError = cursorErrorFromCode(body.error.code, {
+        status,
+        hadCursor: true,
+        details: body.error.details,
+      });
+      expect(cursorError).toMatchObject({
+        code: 'CURSOR_EXPIRED',
+        restart: true,
+        restartRequired: true,
+        retryable: false,
+        preserveCursor: false,
+        action: 'restart-feed',
+      });
+      const empty = resolveEmptyFeedState({
+        cursorError,
+        hasMore: true,
+        cursor: 'stale',
+      });
+      expect(empty.showRestart).toBe(true);
+      expect(empty.showLoadMore).toBe(false);
+    }
+    if (fixture.scenario === 'cursor-store-unavailable') {
+      const { status, body } = fixture.responses[0];
+      expect(status).toBe(503);
+      expect(body.error.code).toBe('CURSOR_STORE_UNAVAILABLE');
+      const cursorError = cursorErrorFromCode(body.error.code, {
+        status,
+        hadCursor: true,
+        details: body.error.details,
+      });
+      // 503 store failure: retryable same-cursor retry,
+      // restart:false — the stored cursor is preserved.
+      expect(cursorError).toMatchObject({
+        code: 'CURSOR_UNAVAILABLE',
+        restart: false,
+        restartRequired: false,
+        retryable: true,
+        preserveCursor: true,
+        action: 'retry',
+      });
+      const empty = resolveEmptyFeedState({
+        cursorError,
+        hasMore: true,
+        cursor: 'kept-cursor',
+      });
+      expect(empty.kind).toBe('cursor-unavailable');
+      expect(empty.showRestart).toBe(false);
+      expect(empty.showRetry).toBe(true);
+      expect(empty.showLoadMore).toBe(true);
+      // Continuation keeps the preserved cursor + hasMore.
+      const continuation = resolveFeedContinuation({
+        meta: { hasMore: true, nextCursor: 'kept-cursor' },
+        items: [],
+        pageSize: 20,
+        page: 2,
+        cursor: 'kept-cursor',
+        cursorError,
+      });
+      expect(continuation).toMatchObject({
+        hasMore: true,
+        cursor: 'kept-cursor',
+        retryable: true,
+        terminal: false,
+      });
+    }
+    if (fixture.scenario === 'refresh') {
+      // refresh=1 bypasses the cache read; the following plain
+      // request serves the refreshed page from cache (v6 key).
+      expect(fixture.requests[1].path).toContain('refresh=1');
+      const [, refreshed, cached] = fixture.responses.map(r => r.body);
+      expect(classifyPartialResponse(refreshed).cached).toBe(false);
+      expect(classifyPartialResponse(cached).cached).toBe(true);
+      expect(fixture.cache.key).toMatch(/^v6:/);
+    }
     if (fixture.scenario === 'oversized-cursor-error') {
       const request = new URLSearchParams(
         fixture.requests[0].path.split('?')[1],
@@ -217,6 +358,11 @@ describe('backend contract fixtures (copied verbatim from backend)', () => {
         MAX_CURSOR_LENGTH,
       );
       expect(fixture.responses[0].status).toBe(400);
+      expect(fixture.responses[0].body.error.details).toMatchObject({
+        restart: true,
+        retryable: false,
+        action: 'restart-feed',
+      });
     }
   });
 });

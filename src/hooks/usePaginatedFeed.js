@@ -5,6 +5,7 @@ import {
   extractCursorError,
   extractStopReason,
   isContinuableStopReason,
+  isPreserveCursorError,
   resolveFeedContinuation,
 } from '../utils/pagination';
 
@@ -111,6 +112,9 @@ export function usePaginatedFeed({
       const seq = ++requestSeqRef.current;
       if (!replace) {
         setLoadMoreError(null);
+        // A new append attempt supersedes the previous cursor
+        // state; a fresh failure re-sets it below.
+        setCursorError(null);
         if (emptyAppendPausedRef.current) {
           // Screens block onEndReached while the pause error shows,
           // so this append is the manual retry: fresh empty budget.
@@ -149,17 +153,21 @@ export function usePaginatedFeed({
             setLoading(false);
             setLoadingMore(false);
           }
-          // Expired / KV-unavailable cursor (code, 410, or 503 on
-          // a cursor request): the stored token is dead. Clear it
-          // and end the walk explicitly — the footer offers
-          // refresh/restart, never a retry replaying the token.
+          // Expired/invalid cursor (code or 410): the stored
+          // token is dead — clear it and end the walk explicitly,
+          // footer offers refresh/restart. Cursor-store
+          // unavailable (503, restart:false) is transient: the
+          // stored cursor + hasMore are preserved untouched so
+          // the footer retries the SAME continuation.
           const thrownCursorError = cursorErrorFromError(error, {
             hadCursor: Boolean(requestCursor),
           });
           if (thrownCursorError) {
-            setCursor(null);
+            if (!isPreserveCursorError(thrownCursorError)) {
+              setCursor(null);
+              setHasMore(false);
+            }
             setCursorError(thrownCursorError);
-            setHasMore(false);
             setWarning(thrownCursorError.message);
             if (!replace) setLoadMoreError(thrownCursorError.message);
           }
@@ -246,9 +254,12 @@ export function usePaginatedFeed({
         cursorError: continuation.cursorError,
         cachePartial: Boolean(result.cachePartial),
       });
-      if (continuation.cursorError) {
-        // Dead cursor (too large / expired / KV unavailable): end
-        // the walk explicitly regardless of onResult skipping the
+      const preserveCursorError = isPreserveCursorError(
+        continuation.cursorError,
+      );
+      if (continuation.cursorError && !preserveCursorError) {
+        // Dead cursor (too large / expired / invalid): end the
+        // walk explicitly regardless of onResult skipping the
         // default update (Photographer fetch-failed appends return
         // false — without this the footer kept offering Load More
         // and replayed the dead token forever). Grid/page stay;
@@ -260,6 +271,27 @@ export function usePaginatedFeed({
         if (!replace) {
           setWarning(continuation.cursorError.message);
           setLoadMoreError(continuation.cursorError.message);
+        }
+      } else if (continuation.cursorError && preserveCursorError) {
+        // Cursor store unavailable (503): preserve the stored
+        // cursor + hasMore for a same-continuation retry — never
+        // clear into a restart. Runs regardless of onResult
+        // skipping the default update, exactly like the restart
+        // branch. The API echoes the request cursor; fall back to
+        // the stored one for results that do not.
+        setCursor(
+          continuation.cursor || requestCursor || cursorRef.current,
+        );
+        setStopReason(continuation.stopReason);
+        setCursorError(continuation.cursorError);
+        if (!replace) {
+          if (continuation.cursor || requestCursor || cursorRef.current) {
+            setHasMore(true);
+          }
+          setWarning(continuation.cursorError.message);
+          if (result.fetchFailed) {
+            setLoadMoreError(continuation.cursorError.message);
+          }
         }
       } else if (!failedAppend) {
         // Store the fresh continuation (null when exhausted /
@@ -377,10 +409,14 @@ export function usePaginatedFeed({
           setLoadMoreError(
             'Wallpaper sources returned no new results for this page. Tap retry to try continuing again.',
           );
-        } else if (!replace && continuation.cursorError) {
-          // Oversized cursor on append: keep grid/page, end the
-          // walk explicitly; screens offer refresh, not a restart
-          // disguised as Load More.
+        } else if (
+          !replace &&
+          continuation.cursorError &&
+          !preserveCursorError
+        ) {
+          // Oversized/expired cursor on append: keep grid/page,
+          // end the walk explicitly; screens offer refresh, not a
+          // restart disguised as Load More.
           setCursor(null);
           setCursorError(continuation.cursorError);
           setFetchFailed(false);
@@ -388,12 +424,15 @@ export function usePaginatedFeed({
           setHasMore(false);
           setLoadMoreError(continuation.cursorError.message);
         } else if (!replace && result.fetchFailed) {
-          // Failed append (including partial-empty): keep the loaded
-          // grid and last successful page/hasMore exactly as they
-          // were, and expose an inline footer retry for targetPage.
+          // Failed append (including partial-empty and cursor-store
+          // unavailable): keep the loaded grid and last successful
+          // page/hasMore/cursor exactly as they were, and expose
+          // an inline footer retry for the same targetPage+cursor.
           setLoadMoreError(result.warning || 'Could not load more wallpapers.');
           setFetchFailed(false);
-          setWarning(null);
+          setWarning(
+            preserveCursorError ? continuation.cursorError.message : null,
+          );
         } else {
           setLoadMoreError(null);
           setIsOfflineFallback(Boolean(result.isOfflineFallback));
@@ -417,7 +456,7 @@ export function usePaginatedFeed({
             ? optionsRef.current.resolveHasMoreFor(result, targetPage)
             : null;
           setHasMore(
-            continuation.cursorError
+            continuation.cursorError && !preserveCursorError
               ? false
               : customHasMore === null
               ? continuation.hasMore

@@ -24,6 +24,7 @@ import {
   extractCursorResult,
   extractStopReason,
   inspectCursor,
+  isPreserveCursorError,
   isRetryableStopReason,
   isTerminalStopReason,
 } from '../utils/pagination';
@@ -118,11 +119,13 @@ export function classifyPartialResponse(response) {
   const cursor = isTerminalStopReason(stopReason)
     ? null
     : extractedCursor.cursor;
-  // Explicit cursor states (WS27/WS33): a valid short server
+  // Explicit cursor states (WS27/WS33/WS40): a valid short server
   // token alongside an oversized state cursor already won in
   // extractCursorResult; a terminal cursor stopReason (too large /
-  // expired / KV unavailable) is a dead continuation that must
-  // surface and be cleared, never silently restart or replay.
+  // expired) is a dead continuation that must surface and be
+  // cleared, never silently restart or replay. Cursor-store
+  // unavailable is not terminal: the cursor above is preserved
+  // for a same-continuation retry.
   const cursorError =
     cursorErrorForStopReason(stopReason) ??
     (isTerminalStopReason(stopReason) ? null : extractedCursor.cursorError);
@@ -204,17 +207,27 @@ export function classifyPartialResponse(response) {
   };
 }
 
-function errorResult({ error, page, fallbackItems, hadCursor = false }) {
+function errorResult({
+  error,
+  page,
+  fallbackItems,
+  hadCursor = false,
+  requestCursor = null,
+}) {
   noteRateLimit(error);
-  // Backend cursor codes (CURSOR_TOO_LARGE / CURSOR_EXPIRED /
-  // INVALID_CURSOR / CURSOR_*_UNAVAILABLE) and status-only shapes
-  // (410 expired, 503 KV store on a cursor request) are explicit
-  // restart states, never a silent restart, an offline-sample
-  // fallback, or a Load-More replay loop against a dead token.
+  // Backend cursor codes and status-only shapes (410 expired,
+  // 503 KV store on a cursor request) are explicit states, never
+  // a silent restart or an offline-sample fallback. Expired /
+  // invalid / too-large restart from page 1; store-unavailable
+  // (503, details restart:false) preserves the request cursor +
+  // hasMore so the same continuation is retried.
   if (!error.cursorError) {
     const fromError = cursorErrorFromError(error, { hadCursor });
     if (fromError) error = { ...error, cursorError: fromError };
   }
+  const preserveCursor = isPreserveCursorError(error?.cursorError)
+    ? requestCursor || null
+    : null;
   const isValidation = error?.status === 400;
   const items = isValidation || error?.cursorError ? [] : fallbackItems;
   return {
@@ -222,9 +235,9 @@ function errorResult({ error, page, fallbackItems, hadCursor = false }) {
     meta: {
       count: items.length,
       page,
-      hasMore: false,
-      cursor: null,
-      nextCursor: null,
+      hasMore: Boolean(preserveCursor),
+      cursor: preserveCursor,
+      nextCursor: preserveCursor,
       cursorError: error?.cursorError || null,
       cached: false,
       cachePartial: false,
@@ -243,8 +256,8 @@ function errorResult({ error, page, fallbackItems, hadCursor = false }) {
     providersFailedList: null,
     allProvidersFailed: false,
     serviceUnavailable: false,
-    cursor: null,
-    nextCursor: null,
+    cursor: preserveCursor,
+    nextCursor: preserveCursor,
     cursorError: error?.cursorError || null,
     cached: false,
     cachePartial: false,
@@ -274,6 +287,7 @@ function buildFilterParams({
   page,
   pageSize,
   cursor = null,
+  refresh = false,
 }) {
   const params = new URLSearchParams();
   if (query !== undefined) {
@@ -305,6 +319,13 @@ function buildFilterParams({
   }
   if (provider !== 'all') {
     params.set('provider', provider);
+  }
+  // Refresh signal (WS43): pull-to-refresh / retry-for-complete
+  // bypass the backend page-cache read (fresh page is still
+  // stored). Replace-only — callers never send it on appends,
+  // and fetchDiscover/search drop it when a cursor is present.
+  if (refresh) {
+    params.set('refresh', '1');
   }
   // Seeded only on pull-to-refresh (and its pagination): the backend
   // offsets provider pages + shuffles deterministically per seed.
@@ -396,7 +417,8 @@ async function fetchFeed({
         allProvidersFailed,
         serviceUnavailable,
         stopReason,
-        ...(isTerminalStopReason(stopReason) || cursorError
+        ...(isTerminalStopReason(stopReason) ||
+        (cursorError && !isPreserveCursorError(cursorError))
           ? { hasMore: false }
           : {}),
       },
@@ -434,6 +456,7 @@ async function fetchFeed({
       page,
       fallbackItems: fallbackItems(),
       hadCursor: Boolean(requestCursor),
+      requestCursor,
     });
   }
 }
@@ -474,6 +497,7 @@ export async function fetchDiscoverWallpapers({
   pageSize = 20,
   seed = null,
   cursor = null,
+  refresh = false,
 } = {}) {
   category = normalizeCategory(category);
   provider = normalizeProvider(provider);
@@ -495,6 +519,8 @@ export async function fetchDiscoverWallpapers({
         page,
         pageSize,
         cursor,
+        // Replace-only: an append continuation never refreshes.
+        refresh: Boolean(refresh) && !cursor,
       }),
     timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
     page,
@@ -524,6 +550,7 @@ export async function searchRemoteWallpapers({
   page = 1,
   pageSize = 20,
   cursor = null,
+  refresh = false,
 } = {}) {
   query = sanitizeQuery(query);
   category = normalizeCategory(category);
@@ -545,6 +572,7 @@ export async function searchRemoteWallpapers({
         page,
         pageSize,
         cursor,
+        refresh: Boolean(refresh) && !cursor,
       }),
     timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
     page,
@@ -632,13 +660,23 @@ export async function fetchPhotographerWallpapers({
       cached: classified.cached,
       cachePartial: classified.cachePartial,
       // Cursor continuation wins over a stale hasMore=false on a
-      // budget/deadline page, exactly like Discover/Search.
-      hasMore: classified.cursorError ? false : feed.hasMore,
+      // budget/deadline page, exactly like Discover/Search. A
+      // preserve-cursor error keeps hasMore for the same-cursor
+      // retry; only restart errors end the walk.
+      hasMore:
+        classified.cursorError &&
+        !isPreserveCursorError(classified.cursorError)
+          ? false
+          : Boolean(feed.hasMore || classified.cursor),
       stopReason: classified.stopReason,
       meta: {
         page: feed.page,
         pageSize: feed.pageSize,
-        hasMore: classified.cursorError ? false : feed.hasMore,
+        hasMore:
+          classified.cursorError &&
+          !isPreserveCursorError(classified.cursorError)
+            ? false
+            : Boolean(feed.hasMore || classified.cursor),
         cursor: classified.cursor,
         nextCursor: classified.cursor,
         cursorError: classified.cursorError,
@@ -670,15 +708,20 @@ export async function fetchPhotographerWallpapers({
     const cursorError = cursorErrorFromError(error, {
       hadCursor: Boolean(cursor),
     });
+    // Store-unavailable preserves the request cursor + hasMore
+    // for a same-continuation retry, exactly like discover/search.
+    const preserveCursor = isPreserveCursorError(cursorError)
+      ? cursor || null
+      : null;
     return {
       items: [],
       page,
       pageSize,
-      hasMore: false,
+      hasMore: Boolean(preserveCursor),
       partial: false,
       photographer: seed,
-      cursor: null,
-      nextCursor: null,
+      cursor: preserveCursor,
+      nextCursor: preserveCursor,
       cursorError: cursorError || null,
       cached: false,
       cachePartial: false,
@@ -688,9 +731,9 @@ export async function fetchPhotographerWallpapers({
       meta: {
         page,
         pageSize,
-        hasMore: false,
-        cursor: null,
-        nextCursor: null,
+        hasMore: Boolean(preserveCursor),
+        cursor: preserveCursor,
+        nextCursor: preserveCursor,
         cursorError: cursorError || null,
         cached: false,
         cachePartial: false,

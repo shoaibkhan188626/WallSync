@@ -1,5 +1,6 @@
 import {
   STOP_REASONS,
+  isPreserveCursorError,
   isRetryableStopReason,
   isTerminalStopReason,
   normalizeStopReason,
@@ -28,9 +29,12 @@ import {
  *                 cursor/Load More like deadline/budget; only a
  *                 depth-limit page with no continuation at all
  *                 reads as the browsing limit.
- *   cursor-too-large / cursor-expired / cursor-unavailable —
- *                 explicit cursorError state, refresh (restart)
- *                 only; the dead cursor is cleared, never replayed.
+ *   cursor-too-large / cursor-expired — explicit cursorError
+ *                 state, refresh (restart) only; the dead cursor
+ *                 is cleared, never replayed.
+ *   cursor-unavailable — store temporarily unavailable (503):
+ *                 cursor + hasMore preserved, same-continuation
+ *                 retry (Load More), never a restart.
  *   service-unavailable / allProvidersFailed — complete failure:
  *                 Retry only, never Load More (that would present
  *                 skipping an unanswered page as progress).
@@ -68,9 +72,10 @@ export function resolveEmptyFeedState({
   // Complete failure is never progress, whatever stale
   // hasMore/cursor the failed page carried.
   const completeFailure = Boolean(serviceUnavailable || allProvidersFailed);
+  const preserveCursor = isPreserveCursorError(cursorError);
   const showLoadMore =
     !terminal &&
-    !cursorError &&
+    (!cursorError || preserveCursor) &&
     !completeFailure &&
     (Boolean(hasMore) || (retryableStop && Boolean(cursor))) &&
     Number(page) < Number(maxPage);
@@ -85,18 +90,34 @@ export function resolveEmptyFeedState({
     completeFailure,
   };
   if (cursorError) {
-    // Dead continuation token (too large / expired / store
-    // unavailable): explicit state, refresh/restart only — Load
-    // More would replay a token that cannot continue, and
-    // silently restarting page 1 would duplicate results.
     const kindByCode = {
       CURSOR_TOO_LARGE: 'cursor-too-large',
       CURSOR_EXPIRED: 'cursor-expired',
       CURSOR_UNAVAILABLE: 'cursor-unavailable',
       CURSOR_INVALID: 'cursor-invalid',
     };
+    if (preserveCursor) {
+      // Store temporarily unavailable: the cursor is kept, so
+      // Retry / Load More re-request the SAME continuation.
+      // Restarting page 1 would duplicate the loaded feed.
+      return {
+        ...base,
+        kind: kindByCode[cursorError.code] || 'cursor-unavailable',
+        title: "Couldn't continue this feed",
+        body:
+          cursorError.message ||
+          'The continuation service is temporarily unavailable. Your place is kept — retry to continue from the same point.',
+        showRetry: true,
+        showRestart: false,
+      };
+    }
+    // Dead continuation token (too large / expired / invalid):
+    // explicit state, refresh/restart only — Load More would
+    // replay a token that cannot continue, and silently
+    // restarting page 1 would duplicate results.
     return {
       ...base,
+      showLoadMore: false,
       kind: kindByCode[cursorError.code] || 'cursor-too-large',
       title: "Couldn't continue this feed",
       body:

@@ -3,6 +3,7 @@ import {
   View,
   ScrollView,
   Pressable,
+  RefreshControl,
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
@@ -76,6 +77,7 @@ export function SearchScreen({ navigation }) {
   const { loadPage: feedLoadPage, clear: feedClear } = feed;
   const listRef = useRef(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -93,7 +95,7 @@ export function SearchScreen({ navigation }) {
     Boolean(selectedColor);
 
   const runSearch = useCallback(
-    async ({ targetPage = 1, replace = true } = {}) => {
+    async ({ targetPage = 1, replace = true, refresh = false } = {}) => {
       if (!hasActiveFilter) {
         feedClear();
         return;
@@ -114,6 +116,10 @@ export function SearchScreen({ navigation }) {
             page: targetPage,
             pageSize: FEED_PAGE_SIZE,
             cursor: requestCursor,
+            // Refresh signal (cache bypass) on replace only —
+            // pull-to-refresh / retry-for-complete. Appends and
+            // query/filter changes never send it.
+            refresh: refresh && replace,
           }),
       });
     },
@@ -132,6 +138,18 @@ export function SearchScreen({ navigation }) {
   useEffect(() => {
     runSearch({ targetPage: 1, replace: true });
   }, [runSearch]);
+
+  // Pull-to-refresh: same selection, page 1 replace, refresh
+  // signal so the cached page is bypassed for fresh results.
+  const handleRefresh = useCallback(async () => {
+    if (!hasActiveFilter) return;
+    setRefreshing(true);
+    try {
+      await runSearch({ targetPage: 1, replace: true, refresh: true });
+    } finally {
+      setRefreshing(false);
+    }
+  }, [hasActiveFilter, runSearch]);
 
   const handleEndReached = () => {
     if (loading || loadingMore || loadMoreError || !hasMore || page >= FEED_MAX_PAGE) {
@@ -244,10 +262,22 @@ export function SearchScreen({ navigation }) {
           </View>
           {(cachePartial || partial || cursorError) && (
             <AppButton
-              title={cursorError ? 'Refresh search' : 'Retry for complete results'}
+              title={
+                cursorError?.restartRequired
+                  ? 'Refresh search'
+                  : cursorError && results.length > 0
+                  ? 'Retry loading more'
+                  : 'Retry for complete results'
+              }
               variant="glass"
               size="sm"
-              onPress={() => runSearch({ targetPage: 1, replace: true })}
+              onPress={() =>
+                cursorError &&
+                !cursorError.restartRequired &&
+                results.length > 0
+                  ? runSearch({ targetPage: page + 1, replace: false })
+                  : runSearch({ targetPage: 1, replace: true, refresh: true })
+              }
               style={{ marginTop: theme.spacing.sm, alignSelf: 'flex-start' }}
             />
           )}
@@ -329,7 +359,9 @@ export function SearchScreen({ navigation }) {
               title="Retry"
               variant="glass"
               size="sm"
-              onPress={() => runSearch({ targetPage: 1, replace: true })}
+              onPress={() =>
+                runSearch({ targetPage: 1, replace: true, refresh: true })
+              }
               style={{ marginTop: theme.spacing.md }}
             />
           )}
@@ -368,12 +400,16 @@ export function SearchScreen({ navigation }) {
             {loadMoreError}
           </AppText>
           <AppButton
-            title={cursorError ? 'Refresh search' : 'Retry loading more'}
+            title={
+              cursorError?.restartRequired
+                ? 'Refresh search'
+                : 'Retry loading more'
+            }
             variant="glass"
             size="sm"
             onPress={() =>
-              cursorError
-                ? runSearch({ targetPage: 1, replace: true })
+              cursorError?.restartRequired
+                ? runSearch({ targetPage: 1, replace: true, refresh: true })
                 : runSearch({ targetPage: page + 1, replace: false })
             }
             style={{ marginTop: theme.spacing.sm }}
@@ -405,6 +441,16 @@ export function SearchScreen({ navigation }) {
         scrollEventThrottle={16}
         onEndReached={handleEndReached}
         onEndReachedThreshold={0.45}
+        refreshControl={
+          hasActiveFilter ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={theme.colors.primary}
+              colors={[theme.colors.primary]}
+            />
+          ) : undefined
+        }
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={renderEmpty()}
         ListFooterComponent={renderFooter()}

@@ -1,7 +1,8 @@
 /**
  * WS33-38 + Arena frontend parts. P0 Unsplash download endpoint
  * untouched; Kotlin uncompiled (source-shape assertions only).
- * (33) expired / 503-KV cursor: clear cursor, explicit restart
+ * (33) expired cursor: clear + restart; 503-KV cursor:
+ *      preserve cursor + hasMore, same-cursor retry (WS40)
  * (34) complete failure is not progress (no empty-append advance,
  *      no Load More past an unanswered page)
  * (35) cache/partial semantics consistent + sticky across appends
@@ -64,10 +65,10 @@ const load = (ref, args) =>
     await ref.feed.loadPage(args);
   });
 
-describe('WS33 cursor expiry / 503 KV cursor', () => {
+describe('WS33/WS40 cursor expiry restart vs 503 KV preserve', () => {
   beforeEach(() => apiRequest.mockReset());
 
-  test('code aliases + status shapes map to explicit restart errors', () => {
+  test('code aliases + status shapes: expired restarts, store-unavailable preserves', () => {
     expect(cursorErrorFromCode('CURSOR_EXPIRED').code).toBe('CURSOR_EXPIRED');
     expect(cursorErrorFromCode('CURSOR_NOT_FOUND').code).toBe('CURSOR_EXPIRED');
     expect(cursorErrorFromCode('CURSOR_STORE_UNAVAILABLE').code).toBe(
@@ -91,30 +92,67 @@ describe('WS33 cursor expiry / 503 KV cursor', () => {
     ).toBeNull();
     // No cursor carried: generic 503 stays a generic failure.
     expect(cursorErrorFromCode('API_ERROR', { status: 503 })).toBeNull();
-    expect(cursorErrorFromCode('CURSOR_EXPIRED').restartRequired).toBe(true);
+    expect(cursorErrorFromCode('CURSOR_EXPIRED')).toMatchObject({
+      restart: true,
+      restartRequired: true,
+      retryable: false,
+      preserveCursor: false,
+      action: 'restart-feed',
+    });
+    expect(cursorErrorFromCode('CURSOR_STORE_UNAVAILABLE')).toMatchObject({
+      code: 'CURSOR_UNAVAILABLE',
+      restart: false,
+      restartRequired: false,
+      retryable: true,
+      preserveCursor: true,
+      action: 'retry',
+    });
+    expect(cursorErrorFromCode('INVALID_CURSOR')).toMatchObject({
+      code: 'CURSOR_INVALID',
+      restartRequired: true,
+      preserveCursor: false,
+    });
   });
 
-  test('api: 503 KV cursor on append is explicit restart, no offline fallback', async () => {
+  test('api: 503 KV cursor on append preserves cursor+hasMore, no offline fallback', async () => {
     const error = new Error('API request failed');
     error.status = 503;
     error.code = 'CURSOR_STORE_UNAVAILABLE';
+    error.details = {
+      recoverable: true,
+      restart: false,
+      retryable: true,
+      action: 'retry',
+    };
     apiRequest.mockRejectedValue(error);
     const r = await fetchDiscoverWallpapers({ page: 2, cursor: 'tok-1' });
     expect(r.fetchFailed).toBe(true);
     expect(r.isOfflineFallback).toBe(false);
-    expect(r.cursor).toBeNull();
-    expect(r.cursorError.code).toBe('CURSOR_UNAVAILABLE');
-    expect(r.warning).toMatch(/Refresh to start a fresh set/);
+    // Same-cursor retry: cursor echoed back, hasMore kept.
+    expect(r.cursor).toBe('tok-1');
+    expect(r.meta.nextCursor).toBe('tok-1');
+    expect(r.meta.hasMore).toBe(true);
+    expect(r.cursorError).toMatchObject({
+      code: 'CURSOR_UNAVAILABLE',
+      restart: false,
+      restartRequired: false,
+      retryable: true,
+      preserveCursor: true,
+    });
+    expect(r.warning).toMatch(/Your place is kept/);
     expect(r.items).toEqual([]);
   });
 
-  test('api: generic 503 with cursor clears it; provider 503 does not', async () => {
+  test('api: generic 503 with cursor preserves it; provider 503 is not a cursor error', async () => {
     const generic = new Error('API request failed');
     generic.status = 503;
     generic.code = 'API_ERROR';
     apiRequest.mockRejectedValue(generic);
     const dead = await fetchDiscoverWallpapers({ page: 2, cursor: 'tok-1' });
     expect(dead.cursorError.code).toBe('CURSOR_UNAVAILABLE');
+    expect(dead.cursorError.restartRequired).toBe(false);
+    expect(dead.cursor).toBe('tok-1');
+    expect(dead.meta.hasMore).toBe(true);
 
     const provider = new Error('API request failed');
     provider.status = 503;
@@ -144,29 +182,49 @@ describe('WS33 cursor expiry / 503 KV cursor', () => {
     expect(r.warning).toMatch(/expired/);
   });
 
-  test('stopReason cursor-expired/unavailable is terminal cursorError', () => {
-    for (const [stopReason, code] of [
-      ['cursor-expired', 'CURSOR_EXPIRED'],
-      ['cursor-unavailable', 'CURSOR_UNAVAILABLE'],
-    ]) {
-      const cont = resolveFeedContinuation({
-        meta: { hasMore: true, nextCursor: 'stale', stopReason },
-        items: [item('a')],
-        pageSize: 20,
-        page: 2,
-      });
-      expect(cont.hasMore).toBe(false);
-      expect(cont.cursor).toBeNull();
-      expect(cont.cursorError.code).toBe(code);
-      const empty = resolveEmptyFeedState({
-        cursorError: cont.cursorError,
+  test('stopReason cursor-expired is terminal restart; cursor-unavailable preserves', () => {
+    const expired = resolveFeedContinuation({
+      meta: { hasMore: true, nextCursor: 'stale', stopReason: 'cursor-expired' },
+      items: [item('a')],
+      pageSize: 20,
+      page: 2,
+    });
+    expect(expired.hasMore).toBe(false);
+    expect(expired.cursor).toBeNull();
+    expect(expired.cursorError.code).toBe('CURSOR_EXPIRED');
+    expect(expired.terminal).toBe(true);
+    const expiredEmpty = resolveEmptyFeedState({
+      cursorError: expired.cursorError,
+      hasMore: true,
+      cursor: 'stale',
+    });
+    expect(expiredEmpty.showLoadMore).toBe(false);
+    expect(expiredEmpty.showRetry).toBe(true);
+    expect(expiredEmpty.showRestart).toBe(true);
+
+    const unavailable = resolveFeedContinuation({
+      meta: {
         hasMore: true,
-        cursor: 'stale',
-      });
-      expect(empty.showLoadMore).toBe(false);
-      expect(empty.showRetry).toBe(true);
-      expect(empty.showRestart).toBe(true);
-    }
+        nextCursor: 'kept',
+        stopReason: 'cursor-unavailable',
+      },
+      items: [item('a')],
+      pageSize: 20,
+      page: 2,
+    });
+    expect(unavailable.hasMore).toBe(true);
+    expect(unavailable.cursor).toBe('kept');
+    expect(unavailable.cursorError.code).toBe('CURSOR_UNAVAILABLE');
+    expect(unavailable.cursorError.restartRequired).toBe(false);
+    expect(unavailable.terminal).toBe(false);
+    const unavailableEmpty = resolveEmptyFeedState({
+      cursorError: unavailable.cursorError,
+      hasMore: true,
+      cursor: 'kept',
+    });
+    expect(unavailableEmpty.showLoadMore).toBe(true);
+    expect(unavailableEmpty.showRetry).toBe(true);
+    expect(unavailableEmpty.showRestart).toBe(false);
   });
 
   test('hook: expired-cursor append clears cursor/hasMore, restart only', async () => {
@@ -206,7 +264,7 @@ describe('WS33 cursor expiry / 503 KV cursor', () => {
     expect(ref.feed.cursorError).toBeNull();
   });
 
-  test('hook: thrown 503 on cursor append clears cursor, no replay', async () => {
+  test('hook: thrown 503 on cursor append preserves cursor+hasMore for same-cursor retry', async () => {
     const ref = harness();
     await load(ref, {
       fetchPage: async () =>
@@ -226,10 +284,27 @@ describe('WS33 cursor expiry / 503 KV cursor', () => {
         }),
       ).rejects.toThrow();
     });
-    expect(ref.feed.cursor).toBeNull();
-    expect(ref.feed.hasMore).toBe(false);
+    // Preserved, not cleared: retry re-sends the same cursor.
+    expect(ref.feed.items.map(i => i.id)).toEqual(['a']);
+    expect(ref.feed.page).toBe(1);
+    expect(ref.feed.cursor).toBe('cur-1');
+    expect(ref.feed.hasMore).toBe(true);
     expect(ref.feed.cursorError.code).toBe('CURSOR_UNAVAILABLE');
-    expect(ref.feed.loadMoreError).toMatch(/Refresh/);
+    expect(ref.feed.cursorError.restartRequired).toBe(false);
+    expect(ref.feed.loadMoreError).toMatch(/Your place is kept/);
+    const sent = [];
+    await load(ref, {
+      targetPage: 2,
+      replace: false,
+      fetchPage: async (_p, { cursor }) => {
+        sent.push(cursor);
+        return feedPage(['b'], { meta: { hasMore: false } });
+      },
+    });
+    expect(sent).toEqual(['cur-1']);
+    expect(ref.feed.items.map(i => i.id)).toEqual(['a', 'b']);
+    expect(ref.feed.cursorError).toBeNull();
+    expect(ref.feed.loadMoreError).toBeNull();
   });
 
   test('WS38 hook: onResult=false (photographer) still ends dead-cursor walk', async () => {

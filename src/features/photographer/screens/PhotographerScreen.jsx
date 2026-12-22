@@ -114,7 +114,7 @@ export function PhotographerScreen({ route, navigation }) {
           // page nobody answered, Retry only. Partial-empty (some
           // providers answered) keeps its continuation.
           feed.setHasMore(
-            !result.cursorError &&
+            !result.cursorError?.restartRequired &&
               !completeFailure &&
               Boolean(result.hasMore || result.cursor),
           );
@@ -125,10 +125,12 @@ export function PhotographerScreen({ route, navigation }) {
           setPartial(Boolean(result.partial || result.cachePartial));
           setError(result.warning || 'Could not load this creator.');
         } else {
-          // Failed append (incl. expired/KV cursor): loaded grid
-          // and its partial flag stay exactly as they were; the
-          // hook clears a dead cursor + sets cursorError so the
-          // footer offers refresh/restart, not a replay retry.
+          // Failed append: loaded grid and its partial flag stay
+          // exactly as they were. The hook clears a dead
+          // (expired/invalid) cursor so the footer offers
+          // refresh/restart, and preserves cursor + hasMore on
+          // store-unavailable so the footer retries the same
+          // continuation.
           setLoadMoreError(
             result.warning || 'Could not load more wallpapers.',
           );
@@ -162,12 +164,11 @@ export function PhotographerScreen({ route, navigation }) {
   } = feed;
   const footerError = loadMoreError || feed.loadMoreError;
   const canLoadMore =
-    !cursorError &&
+    !cursorError?.restartRequired &&
     !(items.length === 0 && (serviceUnavailable || allProvidersFailed)) &&
     stopReason !== 'exhausted' &&
     stopReason !== 'cursor-too-large' &&
     stopReason !== 'cursor-expired' &&
-    stopReason !== 'cursor-unavailable' &&
     (hasMore || Boolean(cursor)) &&
     page < FEED_MAX_PAGE;
 
@@ -380,10 +381,18 @@ export function PhotographerScreen({ route, navigation }) {
             {cursorError.message}
           </AppText>
           <AppButton
-            title="Refresh creator feed"
+            title={
+              cursorError.restartRequired
+                ? 'Refresh creator feed'
+                : 'Retry loading more'
+            }
             variant="glass"
             size="sm"
-            onPress={() => loadPage(1, true)}
+            onPress={() =>
+              cursorError.restartRequired
+                ? loadPage(1, true)
+                : loadPage(page + 1, false)
+            }
             style={{ marginTop: theme.spacing.xs, alignSelf: 'flex-start' }}
           />
         </View>
@@ -454,11 +463,17 @@ export function PhotographerScreen({ route, navigation }) {
             {footerError}
           </AppText>
           <AppButton
-            title={cursorError ? 'Refresh creator feed' : 'Retry loading more'}
+            title={
+              cursorError?.restartRequired
+                ? 'Refresh creator feed'
+                : 'Retry loading more'
+            }
             variant="glass"
             size="sm"
             onPress={() =>
-              cursorError ? loadPage(1, true) : loadPage(page + 1, false)
+              cursorError?.restartRequired
+                ? loadPage(1, true)
+                : loadPage(page + 1, false)
             }
             style={{ marginTop: theme.spacing.sm }}
           />

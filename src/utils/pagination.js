@@ -20,10 +20,21 @@ import { MAX_PAGE } from './apiContract';
  *                   cursorError state, never silent truncation.
  *   'cursor-expired' — server-side (KV) continuation token is
  *                   gone/expired; the stored cursor is dead and
- *                   must be cleared, never replayed.
- *   'cursor-unavailable' — cursor store (KV) unavailable (503);
- *                   same explicit restart state, never a retry
- *                   loop replaying a possibly-dead cursor.
+ *                   must be cleared, never replayed. Backend
+ *                   error details: {restart:true, retryable:false,
+ *                   action:'restart-feed'} (CURSOR_EXPIRED /
+ *                   INVALID_CURSOR / CURSOR_TOO_LARGE alike).
+ *   'cursor-unavailable' — cursor store (KV) temporarily
+ *                   unavailable (503 CURSOR_STORE_UNAVAILABLE).
+ *                   NOT expiry: backend details {restart:false,
+ *                   retryable:true, action:'retry'} — the stored
+ *                   cursor + hasMore are preserved and the SAME
+ *                   continuation is retried, never cleared into
+ *                   a restart that duplicates the feed.
+ *   'provider-failure' — every provider failed, nothing
+ *                   collected (allProvidersFailed, hasMore false,
+ *                   nextCursor null): retry the same request;
+ *                   never progress, never a partial success.
  * The cursor is opaque: never parsed, only stored from a response
  * and sent back verbatim on the next load-more for the SAME
  * query/filter/category selection. Absent cursor (older backend)
@@ -37,18 +48,22 @@ export const STOP_REASONS = {
   CURSOR_TOO_LARGE: 'cursor-too-large',
   CURSOR_EXPIRED: 'cursor-expired',
   CURSOR_UNAVAILABLE: 'cursor-unavailable',
+  PROVIDER_FAILURE: 'provider-failure',
 };
 
+// Terminal = the stored cursor is dead / no continuation exists.
+// CURSOR_UNAVAILABLE is deliberately absent: the cursor is still
+// valid, only the store read failed, so the walk is preserved.
 const TERMINAL_STOP_REASONS = new Set([
   STOP_REASONS.EXHAUSTED,
   STOP_REASONS.CURSOR_TOO_LARGE,
   STOP_REASONS.CURSOR_EXPIRED,
-  STOP_REASONS.CURSOR_UNAVAILABLE,
 ]);
 // Cut-short pages that are partial by definition.
 const RETRYABLE_STOP_REASONS = new Set([
   STOP_REASONS.DEADLINE,
   STOP_REASONS.BUDGET,
+  STOP_REASONS.CURSOR_UNAVAILABLE,
 ]);
 // Per-request bounds a cursor resumes from (incl. depth-limit).
 const CONTINUABLE_STOP_REASONS = new Set([
@@ -57,9 +72,13 @@ const CONTINUABLE_STOP_REASONS = new Set([
   STOP_REASONS.DEPTH_LIMIT,
 ]);
 
-// Opaque but bounded, aligned with the backend limit
-// (wallsync_backend MAX_CURSOR_LENGTH = 32768): the previous 4096
-// cap silently dropped valid backend cursors and restarted feeds.
+// Opaque but bounded. The backend now tokenizes continuation
+// state above its 8192-char inline limit (limits.maxCursorLength)
+// and 400s CURSOR_TOO_LARGE past it; the frontend cap stays at
+// 32768 so cursors issued by older backends are still attempted
+// once and surface that explicit restart error instead of being
+// silently dropped here. The previous 4096 cap silently dropped
+// valid backend cursors and restarted feeds.
 // Short server-side opaque tokens (the backend fallback when a
 // state cursor would be too large) are accepted exactly like long
 // cursors: no minimum length, no format/charset judgement, in any
@@ -118,8 +137,14 @@ export function cursorErrorFromInspection(inspection) {
     message: CURSOR_TOO_LARGE_MESSAGE,
     length: inspection.length || 0,
     maxLength: MAX_CURSOR_LENGTH,
-    retryable: true,
+    // Same-request retry can never succeed with an oversized /
+    // invalid token: backend contract is restart, not retry.
+    retryable: false,
+    restart: true,
     restartRequired: true,
+    preserveCursor: false,
+    recoverable: true,
+    action: 'restart-feed',
   };
 }
 
@@ -130,13 +155,16 @@ export const CURSOR_ERROR_MESSAGES = {
   CURSOR_EXPIRED:
     'WallSync could not continue this feed because the continuation token has expired. Refresh to start a fresh set — results already shown are unchanged.',
   CURSOR_UNAVAILABLE:
-    'WallSync could not continue this feed because the continuation service is unavailable. Refresh to start a fresh set — results already shown are unchanged.',
+    'WallSync could not continue this feed because the continuation service is temporarily unavailable. Your place is kept — retry loading more to continue from the same point.',
 };
 
-// Backend spellings for a dead/unusable continuation token. All of
-// these mean the same thing to the feed: clear the stored cursor
-// and offer an explicit restart (refresh from page 1), never a
-// Load-More retry that replays the same dead token forever.
+// Backend spellings for a continuation failure. Too-large /
+// invalid / expired mean the token is dead: clear the stored
+// cursor and offer an explicit restart (refresh from page 1),
+// never a Load-More retry replaying the same dead token forever.
+// The *_UNAVAILABLE spellings are the opposite: the token is
+// fine, the store read failed transiently (503) — preserve the
+// cursor and retry the same continuation.
 const CURSOR_ERROR_CODE_ALIASES = {
   CURSOR_TOO_LARGE: 'CURSOR_TOO_LARGE',
   CURSOR_OVERSIZED: 'CURSOR_TOO_LARGE',
@@ -168,15 +196,38 @@ const NON_CURSOR_503_CODES = new Set([
 ]);
 
 /**
+ * True when a cursorError preserves the stored cursor for a
+ * same-continuation retry (cursor store unavailable, 503)
+ * instead of clearing it into a restart. Legacy shapes without
+ * the explicit flags fall back to the code: CURSOR_UNAVAILABLE
+ * preserves unless restart was explicitly required.
+ */
+export function isPreserveCursorError(cursorError) {
+  if (!cursorError || typeof cursorError !== 'object') return false;
+  if (typeof cursorError.preserveCursor === 'boolean') {
+    return cursorError.preserveCursor;
+  }
+  if (cursorError.restartRequired === true || cursorError.restart === true) {
+    return false;
+  }
+  return cursorError.code === 'CURSOR_UNAVAILABLE';
+}
+
+/**
  * Explicit cursorError for a backend error code, or null.
  * `status`/`hadCursor` cover the status-only shapes: 410 Gone on a
- * cursor request is an expired token, and a 503 on a request that
- * carried a cursor is treated as the cursor (KV) store being
- * unavailable unless the code says it was the providers — either
- * way the stored cursor is cleared and restart is explicit,
- * instead of an unbounded replay loop against a dead token.
+ * cursor request is an expired token (restart), and a 503 on a
+ * request that carried a cursor is treated as the cursor (KV)
+ * store being temporarily unavailable unless the code says it was
+ * the providers — preserve the cursor and retry the same request,
+ * matching the backend CURSOR_STORE_UNAVAILABLE details
+ * {recoverable:true, restart:false, retryable:true, action:'retry'}.
+ * Explicit backend `details` win over the code-derived defaults.
  */
-export function cursorErrorFromCode(code, { status, hadCursor = false } = {}) {
+export function cursorErrorFromCode(
+  code,
+  { status, hadCursor = false, details = null } = {},
+) {
   const normalized =
     typeof code === 'string'
       ? code
@@ -197,15 +248,33 @@ export function cursorErrorFromCode(code, { status, hadCursor = false } = {}) {
     finalCode = 'CURSOR_UNAVAILABLE';
   }
   if (!finalCode) return null;
+  const preserveByCode = finalCode === 'CURSOR_UNAVAILABLE';
+  const restart =
+    typeof details?.restart === 'boolean' ? details.restart : !preserveByCode;
+  const retryable =
+    typeof details?.retryable === 'boolean'
+      ? details.retryable
+      : preserveByCode;
   return {
     code: finalCode,
     message: CURSOR_ERROR_MESSAGES[finalCode],
     length: 0,
     maxLength: MAX_CURSOR_LENGTH,
-    retryable: true,
-    // Restart (refresh from page 1) is the only honest retry: the
-    // stored cursor is cleared, Load More must not replay it.
-    restartRequired: true,
+    retryable,
+    restart,
+    // Restart (refresh from page 1) is the only honest recovery
+    // for a dead token; a store-unavailable error keeps the
+    // cursor so Load More retries the same continuation.
+    restartRequired: restart,
+    preserveCursor: !restart,
+    recoverable:
+      typeof details?.recoverable === 'boolean' ? details.recoverable : true,
+    action:
+      typeof details?.action === 'string' && details.action
+        ? details.action
+        : restart
+        ? 'restart-feed'
+        : 'retry',
   };
 }
 
@@ -218,12 +287,24 @@ export function cursorErrorFromError(error, { hadCursor = false } = {}) {
   return cursorErrorFromCode(error.code, {
     status: error.status,
     hadCursor,
+    details: error.details ?? error.error?.details ?? null,
   });
 }
 
 function normalizeCursorError(value) {
   if (!value || typeof value !== 'object') return null;
-  const fromCode = cursorErrorFromCode(value.code);
+  const fromCode = cursorErrorFromCode(value.code, {
+    details: {
+      ...(value.details && typeof value.details === 'object'
+        ? value.details
+        : value),
+      // Legacy frontend shape spelled it restartRequired.
+      ...(typeof value.restart !== 'boolean' &&
+      typeof value.restartRequired === 'boolean'
+        ? { restart: value.restartRequired }
+        : {}),
+    },
+  });
   if (!fromCode) return null;
   return {
     ...fromCode,
@@ -327,6 +408,9 @@ export function normalizeStopReason(value) {
   ) {
     return STOP_REASONS.CURSOR_UNAVAILABLE;
   }
+  if (reason === 'provider-failure' || reason === 'providers-failed') {
+    return STOP_REASONS.PROVIDER_FAILURE;
+  }
   return null;
 }
 
@@ -408,7 +492,16 @@ export function resolveHasMore({
       ? cursorErrorFromInspection(inspectCursor(cursor))
       : null) ??
     extractCursorError({ meta });
-  if (!continuation && explicitCursorError) return false;
+  // A preserve-cursor error (store unavailable) keeps the walk:
+  // the stored cursor / backend hasMore below still decide. Only
+  // restart errors end pagination here.
+  if (
+    !continuation &&
+    explicitCursorError &&
+    !isPreserveCursorError(explicitCursorError)
+  ) {
+    return false;
+  }
   // A live cursor IS a continuation, even when a deadline/budget
   // page came back short (or empty) and hasMore was left false.
   if (continuation) return true;
@@ -453,11 +546,18 @@ export function resolveFeedContinuation({
   const extracted = extractCursorResult({ meta });
   const validCursor = normalizeCursor(cursor) ?? extracted.cursor;
   const stopCursorError = cursorErrorForStopReason(reason);
+  const passedCursorError = normalizeCursorError(cursorError);
+  // A valid token fallback supersedes a restart error (the walk
+  // can continue), but a preserve-cursor error (store
+  // unavailable) is the state of THIS continuation: it surfaces
+  // alongside the preserved cursor so the retry is explicit.
   const explicitCursorError = stopCursorError
-    ? normalizeCursorError(cursorError) ?? stopCursorError
+    ? passedCursorError ?? stopCursorError
+    : passedCursorError && isPreserveCursorError(passedCursorError)
+    ? passedCursorError
     : validCursor
     ? null
-    : normalizeCursorError(cursorError) ??
+    : passedCursorError ??
       cursorErrorFromInspection(inspectCursor(cursor)) ??
       extracted.cursorError;
   const hasMore = resolveHasMore({
@@ -476,10 +576,18 @@ export function resolveFeedContinuation({
   return {
     hasMore,
     stopReason: reason,
-    cursor: hasMore && !explicitCursorError ? validCursor : null,
+    // Preserve-cursor errors keep the stored cursor for the
+    // same-continuation retry; restart errors clear it.
+    cursor:
+      hasMore &&
+      (!explicitCursorError || isPreserveCursorError(explicitCursorError))
+        ? validCursor
+        : null,
     // Explicit oversized-cursor state: never a silent null restart.
     cursorError: explicitCursorError,
-    retryable: isContinuableStopReason(reason) || Boolean(explicitCursorError),
+    retryable:
+      isContinuableStopReason(reason) ||
+      Boolean(explicitCursorError?.retryable),
     terminal: isTerminalStopReason(reason),
   };
 }

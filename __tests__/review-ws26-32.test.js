@@ -93,7 +93,13 @@ describe('WS27 oversized cursor explicit, no silent restart', () => {
       meta: { nextCursor: oversized, hasMore: true },
     });
     expect(cursor).toBeNull();
-    expect(cursorError).toMatchObject({ code: 'CURSOR_TOO_LARGE', retryable: true });
+    expect(cursorError).toMatchObject({
+      code: 'CURSOR_TOO_LARGE',
+      retryable: false,
+      restart: true,
+      restartRequired: true,
+      action: 'restart-feed',
+    });
     const cont = resolveFeedContinuation({
       meta: { nextCursor: oversized, hasMore: true },
       items: [item('a')],
