@@ -90,6 +90,10 @@ export function createVaultService({
     });
 
     const next = { ...manifest };
+    // Confirmed-missing files leave the active manifest before any
+    // replacement download: if the download then fails, automation
+    // falls back to the remote URL instead of a nonexistent file.
+    for (const id of plan.missingIds || []) delete next[id];
     const failed = [];
     let downloaded = 0;
     const total = plan.toDownload.length;
@@ -116,17 +120,37 @@ export function createVaultService({
     }
 
     let pruned = 0;
+    let pruneFailed = 0;
+    const pruneFailures = [];
+    const presentPathSet =
+      nativeFiles == null
+        ? null
+        : new Set(nativeFiles.map(f => f?.path).filter(Boolean));
     for (const entry of plan.toPrune) {
+      const alreadyMissing =
+        presentPathSet != null && !presentPathSet.has(entry.path);
       try {
-        if (typeof nativeModule.deleteVaultEntry === 'function') {
-            await nativeModule.deleteVaultEntry(entry.path);
+        if (alreadyMissing) {
+          pruned += 1;
+          delete next[entry.id];
+          continue;
         }
+        if (typeof nativeModule.deleteVaultEntry !== 'function') {
+          throw new Error('deleteVaultEntry unavailable');
+        }
+        const deleted = await nativeModule.deleteVaultEntry(entry.path);
+        if (deleted === false) throw new Error('Native delete returned false');
         pruned += 1;
-      } catch {
-        // File already gone counts as pruned; manifest entry drops either way.
-        pruned += 1;
+        delete next[entry.id];
+      } catch (error) {
+        // Failed deletions keep their manifest entry for later
+        // reconciliation and are never counted as pruned.
+        pruneFailed += 1;
+        pruneFailures.push({
+          id: entry.id,
+          message: error?.message || 'Delete failed',
+        });
       }
-      delete next[entry.id];
     }
 
     const saved = await saveManifest(next);
@@ -135,6 +159,8 @@ export function createVaultService({
       downloaded,
       alreadyOffline: plan.alreadyOffline.length,
       pruned,
+      pruneFailed,
+      pruneFailures,
       failed,
     };
   }

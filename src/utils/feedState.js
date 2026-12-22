@@ -17,7 +17,25 @@
 export function resolveEmptyFeedState({
   fetchFailed = false,
   hasFilter = false,
+  partial = false,
+  serviceUnavailable = false,
 } = {}) {
+  if (serviceUnavailable) {
+    return {
+      kind: 'service-unavailable',
+      title: 'Wallpaper sources unavailable',
+      body: 'All wallpaper sources failed to respond. This is a temporary service problem, not an empty result — please retry.',
+      showRetry: true,
+    };
+  }
+  if (partial && fetchFailed) {
+    return {
+      kind: 'partial-empty',
+      title: "Couldn't load complete results",
+      body: 'Some wallpaper sources did not respond, so WallSync cannot say nothing matches. Please retry.',
+      showRetry: true,
+    };
+  }
   if (fetchFailed) {
     return {
       kind: 'fetch-failed',

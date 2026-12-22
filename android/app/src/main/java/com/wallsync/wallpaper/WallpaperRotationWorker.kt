@@ -52,6 +52,7 @@ internal object AutomationStore {
   const val KEY_LAST_RUN_AT = "last_run_at"
   const val KEY_LAST_ERROR = "last_error"
   const val KEY_SHUFFLE_BAG = "shuffle_bag_json"
+  const val KEY_FAILURES = "candidate_failures_json"
 
   fun storePayload(context: Context, payloadJson: String) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -181,51 +182,123 @@ class WallpaperRotationWorker(
       return Result.failure()
     }
 
-    // Phase A modes; missing mode (older payload) = sequential, as before.
-    val pick = RotationPicker.pick(
-      mode = payload.optString("mode", "sequential"),
-      candidates = candidates,
-      lastIndex = lastIndex,
-      lastUrl = lastUrl,
-      bagJson = prefs.getString(AutomationStore.KEY_SHUFFLE_BAG, null),
-      signature = RotationPicker.sourceSignature(payload),
-      preferDark = night,
-      luminanceByUrl = candidateItems.associate { it.url to it.luminance }
-    ) ?: run {
-      toastOutcome(manual, success = false)
-      return Result.failure()
-    }
-    val index = pick.index
-    val url = pick.url
+    // Failure cooldown: candidates that failed repeatedly are
+    // skipped for a window so one broken wallpaper cannot stall
+    // rotation; if every candidate is cooling down, all are used.
+    val failures = readFailures(prefs)
+    val nowMs = System.currentTimeMillis()
+    val cooling = failures.filterValues {
+      it.second >= FAILURE_COOLDOWN_COUNT &&
+        nowMs - it.first < FAILURE_COOLDOWN_MS
+    }.keys
+    val eligibleItems = candidateItems.filter { it.url !in cooling }
+      .ifEmpty { candidateItems }
+    val eligible = eligibleItems.map { it.url }
 
-    return try {
-      WallpaperEngine.applyWallpaper(
-        applicationContext, url, target,
-        WallpaperEngine.Crop(), WallpaperEngine.Edits()
-      )
-      AutomationStore.recordResult(applicationContext, index, url, null, pick.bagJson)
-      toastOutcome(manual, success = true)
-      Result.success()
-    } catch (e: WallpaperException) {
-      AutomationStore.recordResult(
-        applicationContext, lastIndex, lastUrl, "${e.code}: ${e.message}"
-      )
-      // Transient download problems are worth a WorkManager retry with
-      // backoff; everything else waits for the next scheduled run.
-      if (e.code == "DOWNLOAD_FAILED" && runAttemptCount < MAX_RETRIES) {
-        // Not final yet — no toast until retries are exhausted.
-        Result.retry()
-      } else {
-        toastOutcome(manual, success = false)
-        Result.failure()
+    // Try another candidate within this execution on failure
+    // (bounded attempts), instead of preserving the cursor on the
+    // broken item and re-selecting it forever.
+    val attempted = mutableSetOf<String>()
+    var cursorIndex = lastIndex
+    var cursorUrl = lastUrl
+    var lastError: Throwable? = null
+    var lastErrorCode: String? = null
+    val maxAttempts = minOf(MAX_CANDIDATE_ATTEMPTS, eligible.size)
+    repeat(maxAttempts) {
+      val remaining = eligible.filter { it !in attempted }
+      if (remaining.isEmpty()) return@repeat
+      val pick = RotationPicker.pick(
+        mode = payload.optString("mode", "sequential"),
+        candidates = remaining,
+        // Picker indexes into `remaining`, so translate the cursor.
+        lastIndex = remaining.indexOf(cursorUrl).takeIf { it >= 0 }
+          ?: cursorIndex.coerceAtMost(remaining.size - 1),
+        lastUrl = cursorUrl,
+        bagJson = prefs.getString(AutomationStore.KEY_SHUFFLE_BAG, null),
+        signature = RotationPicker.sourceSignature(payload),
+        preferDark = night,
+        luminanceByUrl = eligibleItems.associate { it.url to it.luminance }
+      ) ?: return@repeat
+      attempted.add(pick.url)
+      try {
+        WallpaperEngine.applyWallpaper(
+          applicationContext, pick.url, target,
+          WallpaperEngine.Crop(), WallpaperEngine.Edits()
+        )
+        clearFailure(prefs, failures, pick.url)
+        AutomationStore.recordResult(
+          applicationContext, candidates.indexOf(pick.url), pick.url,
+          null, pick.bagJson
+        )
+        toastOutcome(manual, success = true)
+        return Result.success()
+      } catch (e: Throwable) {
+        lastError = e
+        lastErrorCode = (e as? WallpaperException)?.code
+        recordFailure(prefs, failures, pick.url, nowMs)
+        // Advance the selection cursor past the broken candidate;
+        // lastUrl (last successfully applied) is preserved in the
+        // failure record below.
+        cursorIndex = candidates.indexOf(pick.url)
+        cursorUrl = pick.url
       }
-    } catch (e: Throwable) {
-      AutomationStore.recordResult(
-        applicationContext, lastIndex, lastUrl, e.message ?: "Rotation failed."
-      )
-      toastOutcome(manual, success = false)
-      Result.failure()
     }
+    AutomationStore.recordResult(
+      applicationContext, lastIndex, lastUrl,
+      if (lastErrorCode != null) "$lastErrorCode: ${lastError?.message}"
+      else lastError?.message ?: "Rotation failed."
+    )
+    if (lastErrorCode == "DOWNLOAD_FAILED" && runAttemptCount < MAX_RETRIES) {
+      return Result.retry()
+    }
+    toastOutcome(manual, success = false)
+    return Result.failure()
+  }
+
+  private fun readFailures(
+    prefs: android.content.SharedPreferences
+  ): MutableMap<String, Pair<Long, Int>> {
+    val out = mutableMapOf<String, Pair<Long, Int>>()
+    try {
+      val raw = prefs.getString(AutomationStore.KEY_FAILURES, null) ?: return out
+      val obj = JSONObject(raw)
+      for (key in obj.keys()) {
+        val entry = obj.optJSONObject(key) ?: continue
+        out[key] = entry.optLong("at") to entry.optInt("count")
+      }
+    } catch (_: Exception) {
+    }
+    return out
+  }
+
+  private fun writeFailures(
+    prefs: android.content.SharedPreferences,
+    failures: Map<String, Pair<Long, Int>>
+  ) {
+    val obj = JSONObject()
+    for ((url, value) in failures) {
+      obj.put(url, JSONObject().put("at", value.first).put("count", value.second))
+    }
+    prefs.edit().putString(AutomationStore.KEY_FAILURES, obj.toString()).apply()
+  }
+
+  private fun recordFailure(
+    prefs: android.content.SharedPreferences,
+    failures: MutableMap<String, Pair<Long, Int>>,
+    url: String,
+    nowMs: Long
+  ) {
+    val previous = failures[url]
+    failures[url] = nowMs to ((previous?.second ?: 0) + 1)
+    writeFailures(prefs, failures)
+  }
+
+  private fun clearFailure(
+    prefs: android.content.SharedPreferences,
+    failures: MutableMap<String, Pair<Long, Int>>,
+    url: String
+  ) {
+    if (failures.remove(url) != null) writeFailures(prefs, failures)
   }
 
   /**
@@ -377,6 +450,9 @@ class WallpaperRotationWorker(
   companion object {
     const val KEY_MANUAL = "manual"
     private const val MAX_RETRIES = 2
+    private const val MAX_CANDIDATE_ATTEMPTS = 5
+    private const val FAILURE_COOLDOWN_COUNT = 2
+    private const val FAILURE_COOLDOWN_MS = 6L * 60 * 60 * 1000
     private const val MAX_RESPONSE_BYTES = 1024 * 1024
   }
 }

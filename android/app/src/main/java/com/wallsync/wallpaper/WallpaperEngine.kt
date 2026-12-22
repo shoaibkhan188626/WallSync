@@ -31,6 +31,7 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import kotlin.math.max
 
 /**
@@ -400,9 +401,13 @@ internal object WallpaperEngine {
   private fun sharedDir(context: Context): File =
     File(context.cacheDir, "shared").apply { mkdirs() }
 
+  // Stable digest of the complete provider-qualified ID: sanitizing
+  // alone collides (nature/123, nature:123, nature_123 all map to
+  // one name), so the filename is the SHA-256 of the full ID.
   private fun sanitizeVaultId(id: String): String {
-    val cleaned = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80).trim('_')
-    return cleaned.ifEmpty { "wallpaper-" + id.hashCode().toString() }
+    val digest = MessageDigest.getInstance("SHA-256")
+      .digest(id.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
   }
 
   /**
@@ -416,12 +421,27 @@ internal object WallpaperEngine {
         ?: throw WallpaperException("DECODE_FAILED", "File is not a supported image.")
       val dir = vaultDir(context)
       val base = sanitizeVaultId(id)
-      dir.listFiles { f -> f.isFile && f.name.substringBeforeLast('.') == base }
-        ?.forEach { it.delete() }
       val target = File(dir, "$base.${extensionForMime(mimeType)}")
-      FileInputStream(imageFile).use { input ->
-        FileOutputStream(target).use { output -> input.copyTo(output) }
+      // Atomic replacement: write beside the target, then rename
+      // over it only after the copy completes, so a failed download
+      // never destroys the previous vault copy.
+      val temp = File(dir, "$base.tmp-${System.nanoTime()}")
+      try {
+        FileInputStream(imageFile).use { input ->
+          FileOutputStream(temp).use { output -> input.copyTo(output) }
+        }
+        if (!temp.renameTo(target)) {
+          temp.copyTo(target, overwrite = true)
+          temp.delete()
+        }
+      } catch (e: Exception) {
+        temp.delete()
+        throw e
       }
+      // Remove stale copies of this ID under other extensions.
+      dir.listFiles { f ->
+        f.isFile && f.name.substringBeforeLast('.') == base && f != target
+      }?.forEach { it.delete() }
       ManagedFile(target.absolutePath, Uri.fromFile(target).toString(), target.length())
     }
   }

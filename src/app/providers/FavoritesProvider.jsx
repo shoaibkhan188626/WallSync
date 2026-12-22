@@ -25,39 +25,48 @@ export function FavoritesProvider({ children }) {
   const [collections, setCollections] = useState([]);
   const [savedWallpapersMap, setSavedWallpapersMap] = useState({});
   const [isReady, setIsReady] = useState(false);
+  // loading | ready | failed | recovered — persistence and
+  // mutations stay disabled unless hydration succeeded (ready/
+  // recovered), so a transient storage failure can never save
+  // empty defaults over favourites that were never loaded.
+  const [hydrationState, setHydrationState] = useState('loading');
+  const [hydrationAttempt, setHydrationAttempt] = useState(0);
+  const retryHydration = useCallback(() => {
+    setHydrationState('loading');
+    setHydrationAttempt(n => n + 1);
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
 
     const loadVault = async () => {
       try {
-        const [storedFavorites, storedCollections, storedSavedItems] =
-          await Promise.all([
-            // Shape validators: a corrupt/wrong-shape payload is
-            // quarantined by storage before the empty fallback
-            // below can be saved back over it.
-            storage.getJSON(FAVORITES_STORAGE_KEY, [], Array.isArray),
-            storage.getJSON(COLLECTIONS_STORAGE_KEY, [], Array.isArray),
-            storage.getJSON(
-              SAVED_ITEMS_STORAGE_KEY,
-              {},
-              isPlainStoredObject,
-            ),
-          ]);
-
-        if (!isMounted) {
+        const results = await Promise.all([
+          storage.getJSONResult(FAVORITES_STORAGE_KEY, [], Array.isArray),
+          storage.getJSONResult(COLLECTIONS_STORAGE_KEY, [], Array.isArray),
+          storage.getJSONResult(
+            SAVED_ITEMS_STORAGE_KEY,
+            {},
+            isPlainStoredObject,
+          ),
+        ]);
+        if (!isMounted) return;
+        if (results.some(r => r.status === 'failed')) {
+          // Keep isReady false: no persistence, no mutations, and
+          // retryHydration() can re-attempt the load.
+          setHydrationState('failed');
           return;
         }
-
-        setFavoriteIds(sanitizeFavoriteIds(storedFavorites));
-        setCollections(sanitizeCollections(storedCollections));
-        setSavedWallpapersMap(sanitizeSavedWallpapers(storedSavedItems));
+        setFavoriteIds(sanitizeFavoriteIds(results[0].value));
+        setCollections(sanitizeCollections(results[1].value));
+        setSavedWallpapersMap(sanitizeSavedWallpapers(results[2].value));
+        setHydrationState(
+          results.some(r => r.status === 'recovered') ? 'recovered' : 'ready',
+        );
+        setIsReady(true);
       } catch (error) {
         console.warn('[FavoritesProvider] Failed to load vault:', error);
-      } finally {
-        if (isMounted) {
-          setIsReady(true);
-        }
+        if (isMounted) setHydrationState('failed');
       }
     };
 
@@ -66,7 +75,7 @@ export function FavoritesProvider({ children }) {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [hydrationAttempt]);
 
   useEffect(() => {
     if (!isReady) {
@@ -260,6 +269,8 @@ export function FavoritesProvider({ children }) {
       getSavedWallpaperById,
       savedWallpapersMap,
       isReady,
+      hydrationState,
+      retryHydration,
     }),
     [
       favoriteIds,
@@ -273,6 +284,8 @@ export function FavoritesProvider({ children }) {
       getSavedWallpaperById,
       savedWallpapersMap,
       isReady,
+      hydrationState,
+      retryHydration,
     ],
   );
 

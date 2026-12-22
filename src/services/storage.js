@@ -103,28 +103,50 @@ async function quarantineRaw(backend, key, raw) {
 // is returned, so the caller's next save cannot destroy the only
 // copy. A backend read failure returns the fallback too, but marks
 // the key so the next write quarantines before overwriting.
-export async function readStoredJSON(backend, key, fallback, validate) {
+// Status-aware read for hydration: callers that persist state back
+// must distinguish a successful load ('ready'/'empty') and a
+// quarantined corrupt payload ('recovered') from a backend read
+// failure ('failed'), where the fallback must never be saved over
+// data that was never seen. Transient read failures are retried.
+export async function readStoredJSONResult(
+  backend,
+  key,
+  fallback,
+  validate,
+  retries = 2,
+) {
   let raw;
-  try {
-    raw = await backend.getItem(key);
-  } catch {
-    pendingQuarantine(backend).add(key);
-    return fallback;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      raw = await backend.getItem(key);
+      break;
+    } catch (error) {
+      if (attempt >= retries) {
+        pendingQuarantine(backend).add(key);
+        return { value: fallback, status: 'failed', error };
+      }
+    }
   }
   const parsed = parseStoredValue(raw);
   if (parsed.empty) {
-    return fallback;
+    return { value: fallback, status: 'empty' };
   }
   if (!parsed.ok || !isValidValue(validate, parsed.value)) {
     try {
       await quarantineRaw(backend, key, raw);
       pendingQuarantine(backend).delete(key);
-    } catch {
+      return { value: fallback, status: 'recovered' };
+    } catch (error) {
       pendingQuarantine(backend).add(key);
+      return { value: fallback, status: 'failed', error };
     }
-    return fallback;
   }
-  return parsed.value;
+  return { value: parsed.value, status: 'ready' };
+}
+
+export async function readStoredJSON(backend, key, fallback, validate) {
+  const result = await readStoredJSONResult(backend, key, fallback, validate);
+  return result.value;
 }
 
 // Write a JSON value in the versioned envelope. The existing
@@ -159,6 +181,8 @@ export const storage = {
   removeItem: key => AsyncStorage.removeItem(key),
   getJSON: (key, fallback, validate) =>
     readStoredJSON(AsyncStorage, key, fallback, validate),
+  getJSONResult: (key, fallback, validate) =>
+    readStoredJSONResult(AsyncStorage, key, fallback, validate),
   setJSON: (key, value, validate) =>
     writeStoredJSON(AsyncStorage, key, value, validate),
   getString: key => AsyncStorage.getItem(key),
