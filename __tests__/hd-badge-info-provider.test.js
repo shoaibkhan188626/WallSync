@@ -289,7 +289,7 @@ describe('rotation provider selector (JS)', () => {
     expect(payload.provider).toBe('nasa');
     expect(payload.snapshotUrls).toEqual(['https://x/n1.jpg']);
     expect(payload.snapshotItems).toEqual([
-      { url: 'https://x/n1.jpg', luminance: expect.any(Number), provider: 'nasa' },
+      { url: 'https://x/n1.jpg', luminance: expect.any(Number), provider: 'nasa', wallpaperId: 'n1', title: 'n1', previewUrl: 'https://x/n1-p.jpg' },
     ]);
   });
 

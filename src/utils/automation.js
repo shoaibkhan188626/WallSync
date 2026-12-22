@@ -267,6 +267,18 @@ export function buildSnapshotItems(
           typeof item?.source?.provider === 'string'
             ? item.source.provider.toLowerCase()
             : null,
+        // Identity for history: native stores these on apply so a
+        // rotation entry (and undo back to it) keeps its real
+        // title instead of degrading to "Wallpaper".
+        wallpaperId: typeof item?.id === 'string' ? item.id : null,
+        title:
+          typeof item?.metadata?.title === 'string'
+            ? item.metadata.title
+            : null,
+        previewUrl:
+          typeof item?.source?.previewUrl === 'string'
+            ? item.source.previewUrl
+            : null,
       });
     }
     if (snapshot.length >= MAX_SNAPSHOT_URLS) {

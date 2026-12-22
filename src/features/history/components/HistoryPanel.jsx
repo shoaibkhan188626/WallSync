@@ -57,7 +57,10 @@ export function HistoryPanel() {
           target: entry.target,
           crop: entry.crop,
           edits: entry.edits,
-          origin: 'manual',
+          // Undo restores the previous entry as-is: keep its
+          // origin so a title-less rotation entry still reads
+          // "Auto-rotation wallpaper", not generic "Wallpaper".
+          origin: isUndo ? entry.origin : 'manual',
         });
         setEntries(next);
         setMessage(

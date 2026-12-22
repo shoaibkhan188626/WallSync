@@ -51,6 +51,10 @@ internal object AutomationStore {
   const val KEY_LAST_URL = "last_url"
   const val KEY_LAST_RUN_AT = "last_run_at"
   const val KEY_LAST_ERROR = "last_error"
+  const val KEY_LAST_TITLE = "last_title"
+  const val KEY_LAST_WALLPAPER_ID = "last_wallpaper_id"
+  const val KEY_LAST_PROVIDER = "last_provider"
+  const val KEY_LAST_PREVIEW_URL = "last_preview_url"
   const val KEY_SHUFFLE_BAG = "shuffle_bag_json"
   const val KEY_FAILURES = "candidate_failures_json"
 
@@ -74,13 +78,27 @@ internal object AutomationStore {
     index: Int,
     url: String?,
     error: String?,
-    bagJson: String? = null
+    bagJson: String? = null,
+    title: String? = null,
+    wallpaperId: String? = null,
+    provider: String? = null,
+    previewUrl: String? = null
   ) {
     val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
       .putInt(KEY_LAST_INDEX, index)
       .putString(KEY_LAST_URL, url)
       .putLong(KEY_LAST_RUN_AT, System.currentTimeMillis())
       .putString(KEY_LAST_ERROR, error)
+    // Identity of the applied wallpaper for JS history/undo. Only
+    // overwritten on success (title passed then); failures keep the
+    // last successful identity alongside lastUrl.
+    if (error == null) {
+      editor
+        .putString(KEY_LAST_TITLE, title)
+        .putString(KEY_LAST_WALLPAPER_ID, wallpaperId)
+        .putString(KEY_LAST_PROVIDER, provider)
+        .putString(KEY_LAST_PREVIEW_URL, previewUrl)
+    }
     // Shuffle bag is only advanced on a successful apply (bagJson is
     // passed only then), so a failed download does not consume a turn.
     if (bagJson != null) {
@@ -99,7 +117,10 @@ class WallpaperRotationWorker(
   private data class Candidate(
     val url: String,
     val luminance: Double?,
-    val provider: String? = null
+    val provider: String? = null,
+    val wallpaperId: String? = null,
+    val title: String? = null,
+    val previewUrl: String? = null
   )
 
   override fun doWork(): Result {
@@ -226,9 +247,14 @@ class WallpaperRotationWorker(
           WallpaperEngine.Crop(), WallpaperEngine.Edits()
         )
         clearFailure(prefs, failures, pick.url)
+        val applied = candidateItems.firstOrNull { it.url == pick.url }
         AutomationStore.recordResult(
           applicationContext, candidates.indexOf(pick.url), pick.url,
-          null, pick.bagJson
+          null, pick.bagJson,
+          title = applied?.title,
+          wallpaperId = applied?.wallpaperId,
+          provider = applied?.provider,
+          previewUrl = applied?.previewUrl
         )
         toastOutcome(manual, success = true)
         return Result.success()
@@ -344,7 +370,16 @@ class WallpaperRotationWorker(
         }
         val itemProvider = obj.optString("provider").trim().lowercase()
           .ifBlank { null }
-        items.add(Candidate(url, luminance, itemProvider))
+        items.add(
+          Candidate(
+            url,
+            luminance,
+            itemProvider,
+            wallpaperId = obj.optString("wallpaperId").ifBlank { null },
+            title = obj.optString("title").ifBlank { null },
+            previewUrl = obj.optString("previewUrl").ifBlank { null }
+          )
+        )
       }
     }
     return items
@@ -434,7 +469,11 @@ class WallpaperRotationWorker(
             Candidate(
               imageUrl,
               RotationPicker.luminanceFromHex(dominantColor),
-              itemProvider
+              itemProvider,
+              wallpaperId = item.optString("id").ifBlank { null },
+              title = item.optJSONObject("metadata")
+                ?.optString("title")?.ifBlank { null },
+              previewUrl = source.optString("previewUrl").ifBlank { null }
             )
           )
         }

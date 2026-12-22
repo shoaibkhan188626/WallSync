@@ -96,6 +96,22 @@ export function appendHistory(entries, entry) {
   if (!normalized) {
     return current;
   }
+  // Reapplying a minimal rotation entry (URL only) must not lose
+  // metadata an earlier entry for the same wallpaper already has.
+  const prior = current.find(
+    e =>
+      (normalized.wallpaperId && e.wallpaperId === normalized.wallpaperId) ||
+      e.url === normalized.url,
+  );
+  if (prior) {
+    normalized.title = normalized.title || prior.title;
+    normalized.provider = normalized.provider || prior.provider;
+    normalized.wallpaperId = normalized.wallpaperId || prior.wallpaperId;
+    normalized.wallpaper = normalized.wallpaper || prior.wallpaper;
+    if (!normalized.previewUrl || normalized.previewUrl === normalized.url) {
+      normalized.previewUrl = prior.previewUrl || normalized.previewUrl;
+    }
+  }
   const head = current[0];
   const sameAsHead =
     head &&

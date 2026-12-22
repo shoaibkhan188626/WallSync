@@ -70,6 +70,10 @@ export function createHistoryService({ storage, now = Date.now } = {}) {
     }
     return recordApply({
       url,
+      wallpaperId: status.lastWallpaperId || null,
+      title: status.lastTitle || null,
+      provider: status.lastProvider || null,
+      previewUrl: status.lastPreviewUrl || null,
       target: status.target,
       appliedAt,
       origin: 'rotation',

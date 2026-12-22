@@ -147,6 +147,7 @@ export function usePaginatedFeed({
                 pageSize,
                 isOfflineFallback: result.isOfflineFallback,
                 page: targetPage,
+                partial: result.partial,
               }),
         );
         }

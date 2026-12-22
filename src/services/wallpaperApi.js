@@ -17,6 +17,7 @@ import {
   normalizePhotographerInfo,
   normalizePhotographerResponse,
 } from '../utils/photographer';
+import { filterRelevantSearchResults } from '../utils/searchRelevance';
 
 // Respect backend 429 Retry-After: do not hammer while cooling down.
 let rateLimitedUntil = 0;
@@ -123,17 +124,30 @@ function buildFilterParams({
  * errorResult fallback. fallbackItems is a thunk so the mock
  * catalog is only filtered on the error path, as before.
  */
-async function fetchFeed({ path, params, timeoutMs, page, fallbackItems }) {
+async function fetchFeed({
+  path,
+  params,
+  timeoutMs,
+  page,
+  fallbackItems,
+  relevanceQuery = null,
+}) {
   try {
     const blocked = cooldownError();
     if (blocked) throw blocked;
     const response = await apiRequest(`${path}?${params.toString()}`, {
       timeoutMs,
     });
-    const items = response.data || [];
+    // Search only: drop provider fuzzy-match fallbacks with zero
+    // token overlap so a nonsense query reaches the empty state.
+    const items = relevanceQuery
+      ? filterRelevantSearchResults(response.data || [], relevanceQuery)
+      : response.data || [];
+    const relevanceEmptied =
+      relevanceQuery && items.length === 0 && (response.data || []).length > 0;
     const { partial, providerWarnings, allProvidersFailed } =
       classifyPartialResponse(response);
-    const partialEmpty = partial && items.length === 0;
+    const partialEmpty = partial && items.length === 0 && !relevanceEmptied;
     // A partial empty response is not evidence that nothing matches:
     // providers that could have answered did not. Surface it through
     // the existing fetch-failed/retry empty state, centrally, rather
@@ -141,7 +155,9 @@ async function fetchFeed({ path, params, timeoutMs, page, fallbackItems }) {
     // results stays usable, with a subtle warning.
     return {
       items,
-      meta: response.meta || {},
+      meta: relevanceEmptied
+        ? { ...(response.meta || {}), count: 0, hasMore: false }
+        : response.meta || {},
       partial,
       providerWarnings,
       allProvidersFailed,
@@ -263,6 +279,7 @@ export async function searchRemoteWallpapers({
     }),
     timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
     page,
+    relevanceQuery: query,
     // Same honesty rule as discover: no unfiltered mock samples
     // presented as tone/colour matches, and samples relabelled
     // provider='mock' are never shown as a provider's results.

@@ -386,7 +386,13 @@ internal object WallpaperEngine {
   // Phase C: offline vault / share / import file handling
   // -------------------------------------------------------------------------
 
-  data class ManagedFile(val path: String, val fileUri: String, val bytes: Long)
+  data class ManagedFile(
+    val path: String,
+    val fileUri: String,
+    val bytes: Long,
+    val width: Int = 0,
+    val height: Int = 0
+  )
   data class ImportedImage(
     val path: String, val fileUri: String, val bytes: Long,
     val mimeType: String, val width: Int, val height: Int
@@ -442,15 +448,29 @@ internal object WallpaperEngine {
       dir.listFiles { f ->
         f.isFile && f.name.substringBeforeLast('.') == base && f != target
       }?.forEach { it.delete() }
-      ManagedFile(target.absolutePath, Uri.fromFile(target).toString(), target.length())
+      managedFileOf(target)
     }
+  }
+
+  // Bounds-only decode: verified stored dimensions for the vault
+  // manifest, without loading the bitmap.
+  private fun managedFileOf(file: File): ManagedFile {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, options)
+    return ManagedFile(
+      file.absolutePath,
+      Uri.fromFile(file).toString(),
+      file.length(),
+      options.outWidth.coerceAtLeast(0),
+      options.outHeight.coerceAtLeast(0)
+    )
   }
 
   fun listVaultFiles(context: Context): List<ManagedFile> {
     val dir = File(context.filesDir, "vault")
     if (!dir.isDirectory) return emptyList()
     return dir.listFiles { f -> f.isFile }
-      ?.map { ManagedFile(it.absolutePath, Uri.fromFile(it).toString(), it.length()) }
+      ?.map { managedFileOf(it) }
       ?: emptyList()
   }
 
