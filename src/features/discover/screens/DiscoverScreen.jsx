@@ -85,6 +85,8 @@ export function DiscoverScreen({ navigation }) {
     partial,
     serviceUnavailable,
     loadMoreError,
+    cursor,
+    stopReason,
   } = feed;
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [switchingFeed, setSwitchingFeed] = useState(false);
@@ -135,7 +137,10 @@ export function DiscoverScreen({ navigation }) {
         targetPage,
         replace,
         manageLoading: false,
-        fetchPage: () =>
+        // Cursor is the hook's stored continuation for appends
+        // and null on replace (category/filter/refresh/retry),
+        // so a stale cursor never crosses selections.
+        fetchPage: (_page, { cursor: requestCursor } = {}) =>
           fetchDiscoverWallpapers({
             category: targetCategory,
             tone: targetTone,
@@ -144,6 +149,7 @@ export function DiscoverScreen({ navigation }) {
             page: targetPage,
             pageSize: FEED_PAGE_SIZE,
             seed: feedSeedRef.current,
+            cursor: requestCursor,
           }),
         // Drop stale responses: category or filters moved on mid-flight.
         isStale: () =>
@@ -298,6 +304,8 @@ export function DiscoverScreen({ navigation }) {
     hasMore,
     page,
     maxPage: FEED_MAX_PAGE,
+    stopReason,
+    cursor,
   });
 
   const { openWallpaperActions, actionSheetProps } =

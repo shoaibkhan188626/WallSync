@@ -135,13 +135,14 @@ export function PhotographerScreen({ route, navigation }) {
       await feed.loadPage({
         targetPage,
         replace,
-        fetchPage: () =>
+        fetchPage: (_page, { cursor: requestCursor } = {}) =>
           fetchPhotographerWallpapers({
             provider,
             id: photographerId,
             page: targetPage,
             pageSize: FEED_PAGE_SIZE,
             photographer: seed,
+            cursor: requestCursor,
           }),
       });
     },

@@ -36,7 +36,12 @@ class WallSyncWallpaperModule(
   private val mutex = Mutex()
 
   init {
-    scope.launch { WallpaperEngine.cleanStaleTempFiles(reactApplicationContext) }
+    scope.launch {
+      WallpaperEngine.cleanStaleTempFiles(reactApplicationContext)
+      // WS25: restore vault mains from their .backup companions
+      // (missing/corrupt main, clean temp) before JS reconciles.
+      WallpaperEngine.recoverVaultFiles(reactApplicationContext)
+    }
   }
 
   override fun getName(): String = "WallSyncWallpaper"

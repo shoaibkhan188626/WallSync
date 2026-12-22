@@ -1,5 +1,26 @@
 import { useCallback, useRef, useState } from 'react';
-import { resolveHasMore } from '../utils/pagination';
+import {
+  extractCursor,
+  extractStopReason,
+  resolveFeedContinuation,
+} from '../utils/pagination';
+
+// Cursor pages can overlap the previous page (provider offsets
+// shift between calls), so appends dedupe by id — including
+// duplicates inside the incoming page itself.
+function dedupeById(incoming, existingIds = new Set()) {
+  const seen = new Set(existingIds);
+  const out = [];
+  for (const item of incoming || []) {
+    const id = item?.id;
+    if (id != null) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    out.push(item);
+  }
+  return out;
+}
 
 export const FEED_PAGE_SIZE = 20;
 export const FEED_MAX_PAGE = 100;
@@ -12,8 +33,12 @@ export const FEED_MAX_PAGE = 100;
  * isStale check, e.g. Discover's category/filter refs).
  *
  * Screen-specific behaviour stays in the screens via callbacks:
- * - fetchPage(targetPage) per loadPage call (captures the exact
- *   selection the load was started for),
+ * - fetchPage(targetPage, { cursor, replace }) per loadPage call
+ *   (captures the exact selection the load was started for; cursor
+ *   is the stored backend continuation for appends, null on
+ *   replace — query/filter/category changes therefore never
+ *   replay a stale cursor, and a missing cursor falls back to
+ *   the page parameter),
  * - onStart({ targetPage, replace }) before the fetch,
  * - onResult(result, { targetPage, replace }) after a non-stale
  *   result; return false to skip the default items/page/hasMore
@@ -47,6 +72,13 @@ export function usePaginatedFeed({
   const [providerWarnings, setProviderWarnings] = useState([]);
   const [serviceUnavailable, setServiceUnavailable] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState(null);
+  const [cursor, setCursorState] = useState(null);
+  const [stopReason, setStopReason] = useState(null);
+  const cursorRef = useRef(null);
+  const setCursor = useCallback(next => {
+    cursorRef.current = next || null;
+    setCursorState(next || null);
+  }, []);
   const requestSeqRef = useRef(0);
 
   // Latest callbacks without changing loadPage identity, so screen
@@ -65,7 +97,14 @@ export function usePaginatedFeed({
       const seq = ++requestSeqRef.current;
       if (!replace) {
         setLoadMoreError(null);
+      } else {
+        // New selection / refresh / retry-from-page-1: the stored
+        // cursor belongs to the previous selection and must never
+        // be sent again. The response may issue a fresh one.
+        setCursor(null);
+        setStopReason(null);
       }
+      const requestCursor = replace ? null : cursorRef.current;
       optionsRef.current.onStart?.({ targetPage, replace });
       if (manageLoading) {
         if (replace) {
@@ -77,7 +116,7 @@ export function usePaginatedFeed({
 
       let result;
       try {
-        result = await fetchPage(targetPage);
+        result = await fetchPage(targetPage, { cursor: requestCursor, replace });
       } catch (error) {
         if (seq === requestSeqRef.current && !isStale?.()) {
           if (manageLoading) {
@@ -87,8 +126,8 @@ export function usePaginatedFeed({
           if (replace) {
             setFetchFailed(true);
           } else {
-            // Preserve items/page/hasMore: retry must request this
-            // same failed page, not skip past it.
+            // Preserve items/page/hasMore/cursor: retry must
+            // request this same failed continuation, not skip it.
             setLoadMoreError(
               error?.message || 'Could not load more wallpapers.',
             );
@@ -101,10 +140,36 @@ export function usePaginatedFeed({
         return null;
       }
 
+      const continuation = resolveFeedContinuation({
+        meta: result.meta,
+        items: result.items,
+        pageSize,
+        isOfflineFallback: result.isOfflineFallback,
+        page: targetPage,
+        partial: result.partial,
+        cursor: extractCursor(result),
+        stopReason: extractStopReason(result),
+      });
+      const failedAppend = !replace && Boolean(result.fetchFailed);
       const applyDefault = optionsRef.current.onResult?.(result, {
         targetPage,
         replace,
       });
+      if (!failedAppend) {
+        // Store the fresh continuation (null when exhausted /
+        // depth-limited / offline / no cursor issued). Runs even
+        // when onResult skipped the default update, so a
+        // partial-empty replace (Photographer) still keeps its
+        // Load More cursor after its clear(). A failed append
+        // preserves the previous cursor for the footer retry.
+        const customHasMore = optionsRef.current.resolveHasMoreFor
+          ? optionsRef.current.resolveHasMoreFor(result, targetPage)
+          : null;
+        setCursor(
+          customHasMore === false ? null : continuation.cursor,
+        );
+        setStopReason(continuation.stopReason);
+      }
       if (applyDefault !== false) {
         setPartial(Boolean(result.partial));
         setProviderWarnings(result.providerWarnings || []);
@@ -125,12 +190,14 @@ export function usePaginatedFeed({
         setWarning(result.warning || null);
         setItems(prev => {
           if (replace) {
-            return result.items;
+            return dedupeById(result.items);
           }
-          const existingIds = new Set(prev.map(item => item.id));
           return [
             ...prev,
-            ...result.items.filter(item => !existingIds.has(item.id)),
+            ...dedupeById(
+              result.items,
+              new Set(prev.map(item => item.id)),
+            ),
           ];
         });
         setPage(
@@ -141,14 +208,7 @@ export function usePaginatedFeed({
         setHasMore(
           optionsRef.current.resolveHasMoreFor
             ? optionsRef.current.resolveHasMoreFor(result, targetPage)
-            : resolveHasMore({
-                meta: result.meta,
-                items: result.items,
-                pageSize,
-                isOfflineFallback: result.isOfflineFallback,
-                page: targetPage,
-                partial: result.partial,
-              }),
+            : continuation.hasMore,
         );
         }
       }
@@ -159,7 +219,7 @@ export function usePaginatedFeed({
       }
       return result;
     },
-    [pageSize],
+    [pageSize, setCursor],
   );
 
   // Empty the feed (Search with every filter cleared, unsupported
@@ -181,7 +241,9 @@ export function usePaginatedFeed({
     setPartial(false);
     setProviderWarnings([]);
     setServiceUnavailable(false);
-  }, []);
+    setCursor(null);
+    setStopReason(null);
+  }, [setCursor]);
 
   return {
     items,
@@ -202,6 +264,10 @@ export function usePaginatedFeed({
     serviceUnavailable,
     loadMoreError,
     setLoadMoreError,
+    cursor,
+    setCursor,
+    stopReason,
+    setStopReason,
     loadPage,
     clear,
   };

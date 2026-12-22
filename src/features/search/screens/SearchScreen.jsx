@@ -66,6 +66,8 @@ export function SearchScreen({ navigation }) {
     partial,
     serviceUnavailable,
     loadMoreError,
+    cursor,
+    stopReason,
   } = feed;
   const { loadPage: feedLoadPage, clear: feedClear } = feed;
   const listRef = useRef(null);
@@ -95,7 +97,10 @@ export function SearchScreen({ navigation }) {
       await feedLoadPage({
         targetPage,
         replace,
-        fetchPage: () =>
+        // Hook supplies the stored continuation cursor on
+        // appends and null on replace, so query/filter changes
+        // reset pagination instead of replaying a stale cursor.
+        fetchPage: (_page, { cursor: requestCursor } = {}) =>
           searchRemoteWallpapers({
             query: debouncedQuery,
             category: selectedCategory,
@@ -104,6 +109,7 @@ export function SearchScreen({ navigation }) {
             color: selectedColor,
             page: targetPage,
             pageSize: FEED_PAGE_SIZE,
+            cursor: requestCursor,
           }),
       });
     },
@@ -262,6 +268,8 @@ export function SearchScreen({ navigation }) {
       hasMore,
       page,
       maxPage: FEED_MAX_PAGE,
+      stopReason,
+      cursor,
     });
 
     return (

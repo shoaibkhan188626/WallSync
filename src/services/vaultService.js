@@ -6,8 +6,11 @@ import {
   writeStoredJSON,
 } from './storage';
 import {
+  applyVaultTombstones,
+  isVaultEntryTombstoned,
   isVerifiedVaultDownload,
   normalizeVaultManifest,
+  normalizeVaultTombstones,
   planVaultSync,
   vaultOriginalUrl,
 } from '../utils/vault';
@@ -18,6 +21,13 @@ export const VAULT_MANIFEST_KEY = '@wallsync/vault_manifest_v1';
 // emptying the vault (quarantine alone only preserved the corrupt
 // bytes, it never recovered the manifest).
 export const VAULT_MANIFEST_BACKUP_KEY = `${VAULT_MANIFEST_KEY}.backup`;
+// Deletion journal (WS24): tombstones for pruned/cleared entries,
+// persisted BEFORE the native file is deleted and kept afterwards
+// (with its own .backup mirror), so a stale manifest/backup
+// restored after corruption or a transient storage failure can
+// never resurrect a deleted entry. See utils/vault.js.
+export const VAULT_TOMBSTONES_KEY = `${VAULT_MANIFEST_KEY}.tombstones`;
+export const VAULT_TOMBSTONES_BACKUP_KEY = `${VAULT_TOMBSTONES_KEY}.backup`;
 
 // Tiny pub/sub so AutomationPanel's payload context picks up manifest
 // changes made from the vault panel without a remount.
@@ -48,69 +58,199 @@ export function createVaultService({
     nativeModule &&
     typeof nativeModule.downloadToVault === 'function';
 
-  async function loadManifest() {
-    // Versioned envelope with legacy raw-JSON fallback; a corrupt
-    // payload is quarantined before an empty manifest can be
-    // saved back over it (see storage.js).
+  function transientStorageError() {
+    const error = new Error(
+      'Vault storage is temporarily unavailable — nothing was changed. Please retry.',
+    );
+    error.code = 'VAULT_STORAGE_UNAVAILABLE';
+    return error;
+  }
+
+  /**
+   * Read a primary+backup pair. Transient failure is NOT empty:
+   *  - valid primary always wins over a stale backup;
+   *  - primary missing/corrupt ('empty'/'recovered', quarantined)
+   *    restores + heals from a valid backup;
+   *  - primary unreadable ('failed') with a valid backup returns
+   *    the backup as degraded WITHOUT healing over the unseen
+   *    primary (it may hold newer deletions/additions);
+   *  - no usable copy + any 'failed' read is a transient failure
+   *    (value null), never a genuine empty vault.
+   */
+  async function loadPair(key, backupKey) {
     const primary = await readStoredJSONResult(
       storage,
-      VAULT_MANIFEST_KEY,
+      key,
       {},
       isPlainStoredObject,
     );
     if (primary.status === 'ready') {
-      // A valid primary (including a deliberately cleared {})
-      // always wins over any stale backup — no resurrection.
-      return normalizeVaultManifest(primary.value);
+      return { value: primary.value, degraded: false };
     }
-    // Primary corrupt ('recovered', already quarantined), missing
-    // ('empty') or unreadable ('failed'): restore from backup.
     const backup = await readStoredJSONResult(
       storage,
-      VAULT_MANIFEST_BACKUP_KEY,
+      backupKey,
       null,
       isPlainStoredObject,
     );
-    if (backup.status !== 'ready') {
-      return {};
+    if (backup.status === 'ready') {
+      if (primary.status === 'failed') {
+        return { value: backup.value, degraded: true };
+      }
+      try {
+        // Heal the primary (writeStoredJSON quarantines a corrupt
+        // primary first). If healing fails the restored value is
+        // still returned; the next save retries the write.
+        await writeStoredJSON(storage, key, backup.value, isPlainStoredObject);
+      } catch {
+        // In-memory recovery stands.
+      }
+      return { value: backup.value, degraded: false };
     }
-    const restored = normalizeVaultManifest(backup.value);
+    if (primary.status === 'failed' || backup.status === 'failed') {
+      return { value: null, degraded: true };
+    }
+    // Both genuinely empty, or corrupt-and-quarantined: empty.
+    return { value: {}, degraded: false };
+  }
+
+  async function loadInternal() {
+    const manifestPair = await loadPair(
+      VAULT_MANIFEST_KEY,
+      VAULT_MANIFEST_BACKUP_KEY,
+    );
+    const tombstonePair = await loadPair(
+      VAULT_TOMBSTONES_KEY,
+      VAULT_TOMBSTONES_BACKUP_KEY,
+    );
+    if (manifestPair.value === null || tombstonePair.value === null) {
+      throw transientStorageError();
+    }
+    const rawManifest = normalizeVaultManifest(manifestPair.value);
+    const tombstones = normalizeVaultTombstones(tombstonePair.value);
+    return {
+      rawManifest,
+      tombstones,
+      // Tombstoned entries are deleted, whatever a stale
+      // manifest/backup still claims.
+      manifest: applyVaultTombstones(rawManifest, tombstones),
+      degraded: manifestPair.degraded || tombstonePair.degraded,
+    };
+  }
+
+  async function loadManifest() {
+    return (await loadInternal()).manifest;
+  }
+
+  async function loadTombstones() {
+    return (await loadInternal()).tombstones;
+  }
+
+  // Mutations refuse to run on a degraded (backup-only) read:
+  // overwriting an unseen primary could resurrect deletions or
+  // drop additions that only exist there.
+  function assertWritable(internal) {
+    if (internal.degraded) throw transientStorageError();
+  }
+
+  async function writePair(key, backupKey, value) {
+    // Backup first: a crash/failure between the two writes leaves
+    // either the old primary or a newer backup, both valid, and
+    // loadPair prefers a valid primary. Writing the backup also
+    // quarantines a corrupt backup before overwriting it.
+    await writeStoredJSON(storage, backupKey, value, isPlainStoredObject);
+    await writeStoredJSON(storage, key, value, isPlainStoredObject);
+  }
+
+  async function saveTombstones(tombstones) {
+    const normalized = normalizeVaultTombstones(tombstones);
+    await writePair(
+      VAULT_TOMBSTONES_KEY,
+      VAULT_TOMBSTONES_BACKUP_KEY,
+      normalized,
+    );
+    return normalized;
+  }
+
+  /**
+   * Journal deletions before any native file is removed. If the
+   * journal cannot be persisted (storage transiently down) this
+   * throws and the caller must not delete anything — a deletion
+   * that cannot be journaled is a resurrection waiting to happen.
+   */
+  async function journalDeletions(entries, internal) {
+    const list = (entries || []).filter(entry => entry?.id);
+    if (!list.length) return internal.tombstones;
+    assertWritable(internal);
+    const next = { ...internal.tombstones };
+    for (const entry of list) {
+      next[entry.id] = { deletedAt: now(), path: entry.path || null };
+    }
+    const saved = await saveTombstones(next);
+    internal.tombstones = saved;
+    return saved;
+  }
+
+  // A native delete that failed did not delete: restore the
+  // journal to its pre-prune state for those ids (best effort —
+  // if storage is down the tombstone stands and the raw entry is
+  // retried as a prune on the next sync instead of resurrecting
+  // as a usable vault copy).
+  async function rollbackDeletions(ids, previousTombstones) {
+    if (!ids.length) return;
     try {
-      // Heal the primary (writeStoredJSON quarantines a corrupt
-      // primary first). If healing fails the restored manifest is
-      // still returned in memory; the next save retries the write.
-      await writeStoredJSON(
-        storage,
-        VAULT_MANIFEST_KEY,
-        restored,
-        isPlainStoredObject,
+      const current = normalizeVaultTombstones(
+        (await loadPair(VAULT_TOMBSTONES_KEY, VAULT_TOMBSTONES_BACKUP_KEY))
+          .value || {},
       );
+      const next = { ...current };
+      for (const id of ids) {
+        if (previousTombstones[id]) {
+          next[id] = previousTombstones[id];
+        } else {
+          delete next[id];
+        }
+      }
+      await saveTombstones(next);
     } catch {
-      // In-memory recovery stands.
+      // Tombstone stands; reconciliation retries the prune.
     }
-    return restored;
   }
 
   async function saveManifest(manifest) {
+    const internal = await loadInternal();
+    assertWritable(internal);
     const normalized = normalizeVaultManifest(manifest);
-    // Backup first: a crash/failure between the two writes leaves
-    // either the old primary or a newer backup, both valid, and
-    // loadManifest prefers a valid primary. Writing the backup
-    // also quarantines a corrupt backup before overwriting it.
-    await writeStoredJSON(
-      storage,
-      VAULT_MANIFEST_BACKUP_KEY,
-      normalized,
-      isPlainStoredObject,
+    // Entries disappearing from the manifest are deletions:
+    // journal them before the manifest write so a later stale
+    // backup restore cannot bring them back.
+    const removed = Object.values(internal.rawManifest).filter(
+      entry => !normalized[entry.id],
     );
-    await writeStoredJSON(
-      storage,
-      VAULT_MANIFEST_KEY,
-      normalized,
-      isPlainStoredObject,
+    if (removed.length) {
+      await journalDeletions(removed, internal);
+    }
+    await writePair(VAULT_MANIFEST_KEY, VAULT_MANIFEST_BACKUP_KEY, normalized);
+    // Intentional re-adds (downloaded after their tombstone)
+    // clear their journal entry; stale copies stay tombstoned
+    // and are filtered from the returned/notified manifest.
+    const reAdded = Object.values(normalized).filter(
+      entry =>
+        internal.tombstones[entry.id] &&
+        !isVaultEntryTombstoned(entry, internal.tombstones),
     );
-    notifyVaultManifest(normalized);
-    return normalized;
+    if (reAdded.length) {
+      const next = { ...internal.tombstones };
+      for (const entry of reAdded) delete next[entry.id];
+      try {
+        internal.tombstones = await saveTombstones(next);
+      } catch {
+        // downloadedAt > deletedAt already protects the re-add.
+      }
+    }
+    const visible = applyVaultTombstones(normalized, internal.tombstones);
+    notifyVaultManifest(visible);
+    return visible;
   }
 
   // Download every favourite not already in the vault, prune files for
@@ -122,21 +262,32 @@ export function createVaultService({
         'Native WallSyncWallpaper module is not linked. Rebuild the Android app.',
       );
     }
-    const manifest = await loadManifest();
+    // Strict load: a transient manifest/journal failure aborts
+    // the sync before anything is downloaded, pruned or saved —
+    // transient failure must never read as an empty vault.
+    const internal = await loadInternal();
+    assertWritable(internal);
+    const manifest = internal.manifest;
     let nativeFiles = null;
     if (typeof nativeModule.listVault === 'function') {
       try {
-        nativeFiles = await nativeModule.listVault();
+          const listed = await nativeModule.listVault();
+        nativeFiles = Array.isArray(listed) ? listed : null;
       } catch {
-        nativeFiles = null; // fall back to trusting the manifest
+        nativeFiles = null; // unknown, not empty: trust the manifest
       }
     }
     const plan = planVaultSync({
       favoriteWallpapers,
-      manifest,
+      manifest: internal.rawManifest,
       nativeFiles,
       sourceUrlFor: vaultOriginalUrl,
+      tombstones: internal.tombstones,
     });
+    // Journal every prune before downloads/deletes: if storage
+    // is transiently unavailable this throws with nothing changed.
+    const tombstonesBeforePrune = { ...internal.tombstones };
+    await journalDeletions(plan.toPrune, internal);
 
     const next = { ...manifest };
     if (nativeFiles) {
@@ -235,6 +386,12 @@ export function createVaultService({
       }
     }
 
+    if (pruneFailures.length) {
+      await rollbackDeletions(
+        pruneFailures.map(failure => failure.id),
+        tombstonesBeforePrune,
+      );
+    }
     const saved = await saveManifest(next);
     return {
       manifest: saved,
@@ -248,13 +405,19 @@ export function createVaultService({
   }
 
   async function clearVault() {
+    const internal = await loadInternal();
+    assertWritable(internal);
+    // Journal first: if storage is transiently down, abort with
+    // the files untouched rather than deleting copies whose
+    // manifest entries would resurrect on recovery.
+    await journalDeletions(Object.values(internal.rawManifest), internal);
     if (nativeReady() && typeof nativeModule.clearVault === 'function') {
       await nativeModule.clearVault();
     }
     return saveManifest({});
   }
 
-  return { loadManifest, saveManifest, syncVault, clearVault };
+  return { loadManifest, loadTombstones, saveManifest, syncVault, clearVault };
 }
 
 const defaultService = createVaultService({

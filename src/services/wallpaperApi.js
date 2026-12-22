@@ -17,6 +17,13 @@ import {
   normalizePhotographerInfo,
   normalizePhotographerResponse,
 } from '../utils/photographer';
+import {
+  extractCursor,
+  extractStopReason,
+  isRetryableStopReason,
+  isTerminalStopReason,
+  normalizeCursor,
+} from '../utils/pagination';
 
 // Respect backend 429 Retry-After: do not hammer while cooling down.
 let rateLimitedUntil = 0;
@@ -100,12 +107,20 @@ export function classifyPartialResponse(response) {
     (providersAttempted !== null ? providerWarnings.length : null);
   // Warnings / a non-empty failed list mean a provider did not
   // answer, whatever a stale explicit partial flag says.
+  const stopReason = extractStopReason(response);
+  const cursor = isTerminalStopReason(stopReason)
+    ? null
+    : extractCursor(response);
+  // A deadline/budget page was cut short server-side: partial by
+  // definition, even if no provider warning was attached. Its
+  // cursor (when present) is the continuation.
   const partial = Boolean(
     meta.partial ||
       data.partial ||
       response?.partial ||
       providerWarnings.length ||
-      (providersFailed !== null && providersFailed > 0),
+      (providersFailed !== null && providersFailed > 0) ||
+      isRetryableStopReason(stopReason),
   );
   const explicitAllFailed =
     meta.allProvidersFailed ?? data.allProvidersFailed ?? response?.allProvidersFailed;
@@ -131,6 +146,8 @@ export function classifyPartialResponse(response) {
     providersAttemptedList,
     providersFailedList,
     allProvidersFailed,
+    stopReason,
+    cursor,
   };
 }
 
@@ -152,6 +169,9 @@ function errorResult({ error, page, fallbackItems }) {
     providersFailedList: null,
     allProvidersFailed: false,
     serviceUnavailable: false,
+    cursor: null,
+    nextCursor: null,
+    stopReason: null,
     isOfflineFallback: !isValidation,
     warning: friendlyApiMessage(error),
     retryAfterSeconds: error?.retryAfterSeconds || null,
@@ -174,6 +194,7 @@ function buildFilterParams({
   seed = null,
   page,
   pageSize,
+  cursor = null,
 }) {
   const params = new URLSearchParams();
   if (query !== undefined) {
@@ -182,8 +203,17 @@ function buildFilterParams({
   if (category !== undefined) {
     params.set('category', category);
   }
+  // Page is always sent: it is the fallback continuation for
+  // backends that do not issue cursors, and bounds cursor walks.
   params.set('page', String(page));
   params.set('pageSize', String(pageSize));
+  // Continuation cursor from the previous response for this exact
+  // selection (see pagination.js). Only ever present when the
+  // backend issued one, so an older backend never sees it.
+  const normalizedCursor = normalizeCursor(cursor);
+  if (normalizedCursor) {
+    params.set('cursor', normalizedCursor);
+  }
   if (provider !== 'all') {
     params.set('provider', provider);
   }
@@ -234,6 +264,8 @@ async function fetchFeed({
       providersAttemptedList,
       providersFailedList,
       allProvidersFailed,
+      stopReason,
+      cursor,
     } = classifyPartialResponse(response);
     // A partial empty response is not evidence that nothing
     // matches: providers that could have answered did not, so
@@ -249,7 +281,17 @@ async function fetchFeed({
       meta: {
         ...(response.meta || {}),
         count: items.length,
+        // Normalized continuation surface: both spellings point at
+        // the same stored cursor; terminal stop reasons clear it
+        // so it can never be replayed.
+        cursor,
+        nextCursor: cursor,
+        stopReason,
+        ...(isTerminalStopReason(stopReason) ? { hasMore: false } : {}),
       },
+      cursor,
+      nextCursor: cursor,
+      stopReason,
       partial,
       providerWarnings,
       providersAttempted,
@@ -308,6 +350,7 @@ export async function fetchDiscoverWallpapers({
   page = 1,
   pageSize = 20,
   seed = null,
+  cursor = null,
 } = {}) {
   category = normalizeCategory(category);
   provider = normalizeProvider(provider);
@@ -326,6 +369,7 @@ export async function fetchDiscoverWallpapers({
       seed,
       page,
       pageSize,
+      cursor,
     }),
     timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
     page,
@@ -354,6 +398,7 @@ export async function searchRemoteWallpapers({
   color = null,
   page = 1,
   pageSize = 20,
+  cursor = null,
 } = {}) {
   query = sanitizeQuery(query);
   category = normalizeCategory(category);
@@ -372,6 +417,7 @@ export async function searchRemoteWallpapers({
       color,
       page,
       pageSize,
+      cursor,
     }),
     timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
     page,
@@ -403,6 +449,7 @@ export async function fetchPhotographerWallpapers({
   page = 1,
   pageSize = 20,
   photographer = null,
+  cursor = null,
 } = {}) {
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
@@ -422,7 +469,7 @@ export async function fetchPhotographerWallpapers({
     }
     const blocked = cooldownError();
     if (blocked) throw blocked;
-    const params = buildFilterParams({ page, pageSize });
+    const params = buildFilterParams({ page, pageSize, cursor });
     const response = await apiRequest(
       `/v1/photographers/${encodeURIComponent(providerSegment)}/${encodeURIComponent(idSegment)}/wallpapers?${params.toString()}`,
       // Single-provider creator listing = filtered-request budget.
@@ -450,7 +497,17 @@ export async function fetchPhotographerWallpapers({
       providersFailedList: classified.providersFailedList,
       allProvidersFailed: classified.allProvidersFailed,
       serviceUnavailable: partialEmpty && classified.allProvidersFailed,
-      meta: { page: feed.page, pageSize: feed.pageSize, hasMore: feed.hasMore },
+      cursor: classified.cursor,
+      nextCursor: classified.cursor,
+      stopReason: classified.stopReason,
+      meta: {
+        page: feed.page,
+        pageSize: feed.pageSize,
+        hasMore: feed.hasMore,
+        cursor: classified.cursor,
+        nextCursor: classified.cursor,
+        stopReason: classified.stopReason,
+      },
       fetchFailed: partialEmpty,
       isOfflineFallback: false,
       warning: partialEmpty
@@ -470,7 +527,10 @@ export async function fetchPhotographerWallpapers({
       hasMore: false,
       partial: false,
       photographer: seed,
-      meta: { page, pageSize, hasMore: false },
+      cursor: null,
+      nextCursor: null,
+      stopReason: null,
+      meta: { page, pageSize, hasMore: false, cursor: null, nextCursor: null, stopReason: null },
       fetchFailed: true,
       isOfflineFallback: false,
       // Not friendlyApiMessage's default: that copy promises offline

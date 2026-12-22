@@ -12,6 +12,11 @@
 //   'api'         the provider API lists this creator's own work
 //   'search'      no creator endpoint; results are a name search
 //   'unsupported' no in-app listing; external profile only (if any)
+import {
+  extractCursor,
+  extractStopReason,
+  isTerminalStopReason,
+} from './pagination';
 
 export const PHOTOGRAPHER_SUPPORT = {
   API: 'api',
@@ -139,6 +144,10 @@ export function normalizePhotographerResponse(payload, requested = {}) {
     items.length ||
     20;
   const hasMoreRaw = feed.hasMore ?? meta.hasMore;
+  const stopReason = extractStopReason(payload);
+  const cursor = isTerminalStopReason(stopReason)
+    ? null
+    : extractCursor(payload);
   const photographer =
     normalizePhotographerInfo(
       payload?.photographer || feed.photographer || meta.photographer,
@@ -150,8 +159,18 @@ export function normalizePhotographerResponse(payload, requested = {}) {
     items,
     page,
     pageSize,
-    hasMore:
-      typeof hasMoreRaw === 'boolean' ? hasMoreRaw : items.length >= pageSize,
+    // Terminal stop reasons end the walk; a live cursor continues
+    // it even on a short deadline/budget page.
+    hasMore: isTerminalStopReason(stopReason)
+      ? false
+      : cursor
+        ? true
+        : typeof hasMoreRaw === 'boolean'
+          ? hasMoreRaw
+          : items.length >= pageSize,
+    cursor,
+    nextCursor: cursor,
+    stopReason,
     partial: Boolean(feed.partial ?? meta.partial),
     photographer,
   };
