@@ -28,6 +28,73 @@ export const VAULT_MANIFEST_BACKUP_KEY = `${VAULT_MANIFEST_KEY}.backup`;
 // never resurrect a deleted entry. See utils/vault.js.
 export const VAULT_TOMBSTONES_KEY = `${VAULT_MANIFEST_KEY}.tombstones`;
 export const VAULT_TOMBSTONES_BACKUP_KEY = `${VAULT_TOMBSTONES_KEY}.backup`;
+// Unresolved-cleanup journal (WS47): per-file deletions a clear
+// could not finish, tracked SEPARATELY from the manifest. A
+// companion-only failure (.backup/.quarantine, invisible to
+// listVault) leaves the manifest legitimately empty — the main
+// copy is gone — so keying the retry affordance off manifest
+// entries made the retry button vanish while the partial-clear
+// message still said to tap it, and a restart lost the failure
+// entirely. This journal (with its own .backup mirror) is what
+// the panel renders the retry button from, across restarts.
+export const VAULT_CLEANUP_KEY = `${VAULT_MANIFEST_KEY}.cleanup`;
+export const VAULT_CLEANUP_BACKUP_KEY = `${VAULT_CLEANUP_KEY}.backup`;
+export const MAX_VAULT_CLEANUP_FAILURES = 1000;
+
+/**
+ * Native companion grouping parity: companions of a vault main
+ * share the basename up to the first dot (`<hash>.jpg`,
+ * `<hash>.jpg.backup`, `<hash>.tmp-…` are one group; see
+ * WallpaperEngine.deleteManagedFile). A cleanup failure is
+ * superseded when a fresh download lands in the same group.
+ */
+export function vaultPathGroup(path) {
+  if (typeof path !== 'string' || !path) return null;
+  const slash = path.lastIndexOf('/');
+  const dir = slash >= 0 ? path.slice(0, slash) : '';
+  const name = slash >= 0 ? path.slice(slash + 1) : path;
+  const base = name.split('.')[0];
+  return base ? `${dir}/${base}` : null;
+}
+
+/**
+ * Normalize the persisted cleanup journal:
+ * { failures: [{ id, path, message, failedAt }], updatedAt }.
+ * A bare array is tolerated. Deduped by path, capped.
+ */
+export function normalizeVaultCleanup(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw?.failures)
+    ? raw.failures
+    : [];
+  const byPath = new Map();
+  for (const failure of list) {
+    const path =
+      typeof failure === 'string'
+        ? failure
+        : typeof failure?.path === 'string'
+        ? failure.path
+        : null;
+    if (!path || byPath.has(path)) continue;
+    const failedAt =
+      typeof failure?.failedAt === 'string' &&
+      !Number.isNaN(Date.parse(failure.failedAt))
+        ? failure.failedAt
+        : null;
+    byPath.set(path, {
+      id: typeof failure?.id === 'string' && failure.id ? failure.id : null,
+      path,
+      message:
+        typeof failure?.message === 'string' && failure.message
+          ? failure.message
+          : 'Delete failed',
+      failedAt,
+    });
+    if (byPath.size >= MAX_VAULT_CLEANUP_FAILURES) break;
+  }
+  return [...byPath.values()];
+}
 
 // Tiny pub/sub so AutomationPanel's payload context picks up manifest
 // changes made from the vault panel without a remount.
@@ -198,7 +265,17 @@ export function createVaultService({
       VAULT_TOMBSTONES_KEY,
       VAULT_TOMBSTONES_BACKUP_KEY,
     );
-    if (manifestPair.value === null || tombstonePair.value === null) {
+    const cleanupPair = await loadPair(
+      VAULT_CLEANUP_KEY,
+      VAULT_CLEANUP_BACKUP_KEY,
+    );
+    if (
+      manifestPair.value === null ||
+      tombstonePair.value === null ||
+      cleanupPair.value === null
+    ) {
+      // An unreadable cleanup journal is not "no cleanup
+      // pending": hiding the retry button is the WS47 bug.
       throw transientStorageError();
     }
     const rawManifest = normalizeVaultManifest(manifestPair.value);
@@ -206,10 +283,12 @@ export function createVaultService({
     return {
       rawManifest,
       tombstones,
+      cleanup: normalizeVaultCleanup(cleanupPair.value),
       // Tombstoned entries are deleted, whatever a stale
       // manifest/backup still claims.
       manifest: applyVaultTombstones(rawManifest, tombstones),
-      degraded: manifestPair.degraded || tombstonePair.degraded,
+      degraded:
+        manifestPair.degraded || tombstonePair.degraded || cleanupPair.degraded,
     };
   }
 
@@ -219,6 +298,112 @@ export function createVaultService({
 
   async function loadTombstonesInternal() {
     return (await loadInternal()).tombstones;
+  }
+
+  /**
+   * Drop cleanup failures a later intentional re-download has
+   * superseded: the tracked path now belongs to a live manifest
+   * entry downloaded after the failure, so retrying the stale
+   * journal entry would delete the new copy. Entries downloaded
+   * before the failure (the partial-clear remainder) keep theirs.
+   */
+  function reconcileCleanup(cleanup, manifest) {
+    const entries = Object.values(manifest || {});
+    if (!entries.length) return cleanup;
+    return cleanup.filter(failure => {
+      const group = vaultPathGroup(failure.path);
+      return !entries.some(entry => {
+        if (vaultPathGroup(entry.path) !== group) return false;
+        const downloadedAt = Date.parse(entry.downloadedAt || '');
+        const failedAt = Date.parse(failure.failedAt || '');
+        return (
+          !Number.isNaN(downloadedAt) &&
+          (Number.isNaN(failedAt) || downloadedAt > failedAt)
+        );
+      });
+    });
+  }
+
+  async function saveCleanup(failures) {
+    const normalized = normalizeVaultCleanup({ failures });
+    await writePair(VAULT_CLEANUP_KEY, VAULT_CLEANUP_BACKUP_KEY, {
+      failures: normalized,
+      updatedAt: now(),
+    });
+    return normalized;
+  }
+
+  /**
+   * Panel state: manifest + unresolved cleanup. Beyond the
+   * persisted journal, leftover mains listVault reports that no
+   * manifest entry claims are detected as unresolved cleanup —
+   * that is how a pre-WS47 companion failure surfaces after a
+   * restart (native recovery heals the surviving .backup back
+   * to a main, which then lists as an orphan) and how a crash
+   * between native download/clear and the manifest save is
+   * caught. Detected orphans are journaled (best effort) so the
+   * retry survives even if a later listing fails. A listing
+   * failure proves nothing either way: the journal alone stands.
+   */
+  async function loadVaultStateInternal() {
+    const internal = await loadInternal();
+    let cleanup = reconcileCleanup(internal.cleanup, internal.manifest);
+    if (
+      platformOS === 'android' &&
+      nativeModule &&
+      typeof nativeModule.listVault === 'function'
+    ) {
+      let listed = null;
+      try {
+        const result = await nativeModule.listVault();
+        listed = Array.isArray(result) ? result : null;
+      } catch {
+        listed = null;
+      }
+      if (listed) {
+        const claimedPaths = new Set(
+          Object.values(internal.manifest).map(entry => entry.path),
+        );
+        const trackedGroups = new Set(
+          cleanup.map(failure => vaultPathGroup(failure.path)),
+        );
+        const orphans = [];
+        for (const file of listed) {
+          const path = file?.path;
+          if (!path || claimedPaths.has(path)) continue;
+          // A healed main whose .backup failure is already
+          // journaled is the same unresolved group, not a second.
+          if (trackedGroups.has(vaultPathGroup(path))) continue;
+          trackedGroups.add(vaultPathGroup(path));
+          orphans.push({
+            id: null,
+            path,
+            message:
+              'Leftover vault file is not in the offline vault manifest.',
+            failedAt: now(),
+          });
+        }
+        cleanup = [...cleanup, ...orphans];
+      }
+    }
+    const journalChanged =
+      cleanup.length !== internal.cleanup.length ||
+      cleanup.some(
+        (failure, index) => failure.path !== internal.cleanup[index]?.path,
+      );
+    if (journalChanged && !internal.degraded) {
+      try {
+        cleanup = await saveCleanup(cleanup);
+      } catch {
+        // Detection repeats on the next load; the in-memory
+        // result still renders the retry button this session.
+      }
+    }
+    return { manifest: internal.manifest, cleanup };
+  }
+
+  async function loadCleanupInternal() {
+    return (await loadVaultStateInternal()).cleanup;
   }
 
   // Mutations refuse to run on a degraded (backup-only) read:
@@ -392,6 +577,12 @@ export function createVaultService({
     for (const id of plan.missingIds || []) delete next[id];
     const failed = [];
     let downloaded = 0;
+    // Groups whose tracked cleanup failure this sync resolves:
+    // a fresh verified download supersedes the old leftover, and
+    // a confirmed prune delete removes the group (companions
+    // included). Already-missing prunes prove nothing about a
+    // surviving companion, so they do not supersede.
+    const cleanupResolvedGroups = new Set();
     const total = plan.toDownload.length;
     for (let i = 0; i < plan.toDownload.length; i += 1) {
       const item = plan.toDownload[i];
@@ -423,6 +614,7 @@ export function createVaultService({
           downloadedAt: now(),
           sourceUrl,
         };
+        cleanupResolvedGroups.add(vaultPathGroup(result.path));
         downloaded += 1;
       } catch (error) {
         failed.push({
@@ -454,6 +646,7 @@ export function createVaultService({
         }
         const deleted = await nativeModule.deleteVaultEntry(entry.path);
         if (deleted === false) throw new Error('Native delete returned false');
+        cleanupResolvedGroups.add(vaultPathGroup(entry.path));
         pruned += 1;
         delete next[entry.id];
       } catch (error) {
@@ -474,8 +667,25 @@ export function createVaultService({
       );
     }
     const saved = await saveManifestInternal(next);
+    // Reconcile the cleanup journal against what this sync
+    // proved: superseded groups leave it, everything else stays
+    // tracked for the retry button. Manifest first — if the
+    // journal write then fails, the stale entry is still guarded
+    // by reconcileCleanup/retryCleanup against the fresh entry's
+    // downloadedAt, so it can never delete the new copy.
+    let cleanup = reconcileCleanup(internal.cleanup, saved).filter(
+      failure => !cleanupResolvedGroups.has(vaultPathGroup(failure.path)),
+    );
+    if (cleanup.length !== internal.cleanup.length) {
+      try {
+        cleanup = await saveCleanup(cleanup);
+      } catch {
+        // In-memory result stands; disk journal reconciles on load.
+      }
+    }
     return {
       manifest: saved,
+      cleanup,
       downloaded,
       alreadyOffline: plan.alreadyOffline.length,
       pruned,
@@ -495,18 +705,24 @@ export function createVaultService({
    * gets individual delete attempts. Whatever still remains is
    * reported as a retryable partial failure (error.code
    * VAULT_CLEAR_PARTIAL, error.manifest = remaining entries,
-   * error.failures = per-file deleted/failed detail) with
-   * manifest + tombstones left consistent: cleared entries stay
-   * tombstoned, remaining entries have their tombstones rolled
-   * back and stay in the manifest, so the panel still shows them
-   * and Clear can retry. Full success resolves {} exactly as
-   * before. Runs inside the vault operation queue, so a sync
+   * error.failures = per-file deleted/failed detail,
+   * error.cleanup = the same failures journaled separately)
+   * with manifest + tombstones left consistent: cleared entries
+   * stay tombstoned, remaining entries have their tombstones
+   * rolled back and stay in the manifest. WS47: failures with
+   * no remaining entry (a .backup companion whose main is gone)
+   * leave an empty manifest, so they are persisted to the
+   * cleanup journal — that, not manifest count, is what keeps
+   * the panel's retry button rendered, including after restart.
+   * Full success resolves {} exactly as before and clears the
+   * journal. Runs inside the vault operation queue, so a sync
    * download/prune can never interleave and resurrect entries.
    */
   async function clearVaultInternal() {
     const internal = await loadInternal();
     assertWritable(internal);
     const entries = Object.values(internal.rawManifest);
+    const priorCleanup = internal.cleanup;
     const tombstonesBefore = { ...internal.tombstones };
     // Journal first: if storage is transiently down, abort with
     // the files untouched rather than deleting copies whose
@@ -517,10 +733,11 @@ export function createVaultService({
     const noteFailure = (path, message) => {
       if (!path) return;
       const entry = entries.find(e => e.path === path);
+      const prior = priorCleanup.find(failure => failure.path === path);
       failureByPath.set(path, {
-        id: entry?.id || null,
+        id: entry?.id || prior?.id || null,
         path,
-        message: message || 'Delete failed',
+        message: message || prior?.message || 'Delete failed',
       });
     };
     let nativeClearError = null;
@@ -578,6 +795,20 @@ export function createVaultService({
           provenDeletedPaths.add(entry.path);
         }
       }
+      // A journaled main absent from the listing is proven gone;
+      // a journaled companion is not — listVault never lists it,
+      // so only a structured complete clear or a per-file delete
+      // below can prove it.
+      for (const prior of priorCleanup) {
+        if (
+          !remainingPaths.includes(prior.path) &&
+          !/\.(backup|quarantine)$/.test(prior.path) &&
+          !prior.path.includes('.tmp-') &&
+          !prior.path.includes('.bak-')
+        ) {
+          provenDeletedPaths.add(prior.path);
+        }
+      }
     } else if (nativeModule && platformOS === 'android') {
       // WS45: legacy true / empty structured result + listing
       // failure used to erase the manifest unverified. Entries
@@ -601,14 +832,18 @@ export function createVaultService({
       }
     }
 
-    // Per-file retry for listed mains, structured failures, and
-    // (when listing is unknown) manifest entries not proven gone.
+    // Per-file retry for listed mains, structured failures,
+    // journaled cleanup from an earlier partial clear, and (when
+    // listing is unknown) manifest entries not proven gone.
     // deleteVaultEntry also removes companions, so success is
     // proof for that entry; failure preserves it below.
     const retryPaths = [
       ...new Set([
         ...(remainingPaths || []),
         ...failureByPath.keys(),
+        ...priorCleanup
+          .filter(failure => !provenDeletedPaths.has(failure.path))
+          .map(failure => failure.path),
         ...(remainingPaths === null
           ? entries
               .filter(entry => !provenDeletedPaths.has(entry.path))
@@ -648,10 +883,58 @@ export function createVaultService({
         }
       }
     }
+    // Journaled cleanup nothing proved deleted stays unresolved
+    // — including when native is unavailable entirely and the
+    // manifest is already empty (the WS47 disappearance). A
+    // structured complete clear enumerated the whole directory,
+    // companions included, so it proves every journaled path.
+    for (const prior of priorCleanup) {
+      if (
+        !provenDeletedPaths.has(prior.path) &&
+        !(structured && structured.complete) &&
+        !failureByPath.has(prior.path)
+      ) {
+        noteFailure(
+          prior.path,
+          unverifiedReason ||
+            'Native vault clear is unavailable on this device.',
+        );
+      }
+    }
     const failures = [...failureByPath.values()];
 
     if (!failures.length) {
-      return saveManifestInternal({});
+      const clearedManifest = await saveManifestInternal({});
+      if (priorCleanup.length) {
+        try {
+          await saveCleanup([]);
+        } catch {
+          // Files are gone but the journal still claims cleanup
+          // is pending: report partial so the retry button stays
+          // and the targeted retry (delete of a missing path
+          // succeeds natively) can clear the journal.
+          const error = new Error(
+            'Vault files were removed, but the cleanup record could not be updated. Tap Retry vault cleanup to finish.',
+          );
+          error.code = 'VAULT_CLEAR_PARTIAL';
+          error.retryable = true;
+          error.manifest = clearedManifest;
+          error.failures = priorCleanup.map(({ id, path, message }) => ({
+            id,
+            path,
+            message,
+          }));
+          error.cleanup = priorCleanup;
+          error.cleanupPersisted = false;
+          error.cleared = entries.length;
+          error.remaining = priorCleanup.length;
+          error.deleted = structured ? structured.deleted : null;
+          error.unverified = Boolean(unverifiedReason);
+          error.enumerationError = structured?.enumerationError || null;
+          throw error;
+        }
+      }
+      return clearedManifest;
     }
 
     const remainingEntries = entries.filter(entry =>
@@ -668,6 +951,21 @@ export function createVaultService({
     for (const entry of remainingEntries) {
       remainingManifest[entry.id] = entry;
     }
+    // Journal the unresolved cleanup separately BEFORE the
+    // manifest save: companion-only failures have no remaining
+    // entry, so this journal is the only record that a retry is
+    // still owed — in-session and after restart alike.
+    const failedAt = now();
+    let cleanup = failures.map(failure => ({ ...failure, failedAt }));
+    let cleanupPersisted = true;
+    try {
+      cleanup = await saveCleanup(cleanup);
+    } catch {
+      // Storage down mid-clear: error.cleanup below still drives
+      // the in-session retry button; cleanupPersisted says the
+      // restart record could not be written.
+      cleanupPersisted = false;
+    }
     let saved = remainingManifest;
     try {
       saved = await saveManifestInternal(remainingManifest);
@@ -678,12 +976,14 @@ export function createVaultService({
     }
     const cleared = entries.length - remainingEntries.length;
     const error = new Error(
-      `Vault partially cleared: ${cleared} removed, ${failures.length} could not be deleted. Tap Clear vault to retry the rest.`,
+      `Vault partially cleared: ${cleared} removed, ${failures.length} could not be deleted. Tap Retry vault cleanup to retry the rest.`,
     );
     error.code = 'VAULT_CLEAR_PARTIAL';
     error.retryable = true;
     error.manifest = saved;
     error.failures = failures;
+    error.cleanup = cleanup;
+    error.cleanupPersisted = cleanupPersisted;
     error.cleared = cleared;
     error.remaining = failures.length;
     // Structured per-file detail from native, when it reported it.
@@ -693,17 +993,156 @@ export function createVaultService({
     throw error;
   }
 
+  /**
+   * Targeted retry of journaled unresolved cleanup (WS47):
+   * deletes ONLY the tracked paths (deleteVaultEntry removes a
+   * path's whole companion group), never the rest of the vault —
+   * unlike clearVault, which is clear-all. Stale journal entries
+   * superseded by a later re-download are dropped, not deleted.
+   * Remaining failures stay journaled and are reported as
+   * VAULT_CLEAR_PARTIAL with error.cleanup, same contract as a
+   * partial clear. Success resolves { manifest, cleanup: [] }.
+   */
+  async function retryCleanupInternal() {
+    const internal = await loadInternal();
+    assertWritable(internal);
+    const pending = reconcileCleanup(internal.cleanup, internal.manifest);
+    if (!pending.length) {
+      if (internal.cleanup.length) {
+        try {
+          await saveCleanup([]);
+        } catch {
+          // Stale journal reconciles again on the next load.
+        }
+      }
+      return { manifest: internal.manifest, cleanup: [] };
+    }
+    const entries = Object.values(internal.rawManifest);
+    // Journal deletions for tracked entries still in the raw
+    // manifest before removing their files (same rule as clear).
+    const trackedEntries = entries.filter(entry =>
+      pending.some(failure => failure.path === entry.path),
+    );
+    const tombstonesBefore = { ...internal.tombstones };
+    await journalDeletions(trackedEntries, internal);
+
+    const remaining = [];
+    const deletedGroups = new Set();
+    let removed = 0;
+    for (const failure of pending) {
+      try {
+        if (
+          platformOS !== 'android' ||
+          !nativeModule ||
+          typeof nativeModule.deleteVaultEntry !== 'function'
+        ) {
+          throw new Error('Native vault delete is unavailable on this device.');
+        }
+        const deleted = await nativeModule.deleteVaultEntry(failure.path);
+        if (deleted === false) {
+          throw new Error('Native delete returned false');
+        }
+        deletedGroups.add(vaultPathGroup(failure.path));
+        removed += 1;
+      } catch (deleteError) {
+        remaining.push({
+          ...failure,
+          message: deleteError?.message || failure.message || 'Delete failed',
+          failedAt: now(),
+        });
+      }
+    }
+
+    // Entries whose group was deleted leave the manifest;
+    // entries whose delete failed stay (tombstone rolled back by
+    // virtue of remaining visible — re-journaled only on the
+    // next attempt, and reconcileCleanup keeps their failure).
+    const nextManifest = { ...internal.manifest };
+    let manifestChanged = false;
+    for (const entry of Object.values(nextManifest)) {
+      if (deletedGroups.has(vaultPathGroup(entry.path))) {
+        delete nextManifest[entry.id];
+        manifestChanged = true;
+      }
+    }
+    let saved = nextManifest;
+    if (manifestChanged) {
+      saved = await saveManifestInternal(nextManifest);
+    }
+    if (remaining.length && trackedEntries.length) {
+      // Tracked entries that survived: undo the tombstones
+      // journaled above so they stay visible + retryable.
+      const survivedIds = trackedEntries
+        .filter(entry => remaining.some(failure => failure.path === entry.path))
+        .map(entry => entry.id);
+      if (survivedIds.length) {
+        await rollbackDeletions(survivedIds, tombstonesBefore);
+        saved = applyVaultTombstones(
+          nextManifest,
+          normalizeVaultTombstones(
+            (await loadPair(VAULT_TOMBSTONES_KEY, VAULT_TOMBSTONES_BACKUP_KEY))
+              .value || {},
+          ),
+        );
+        notifyVaultManifest(saved);
+      }
+    }
+
+    let cleanup = remaining;
+    let cleanupPersisted = true;
+    try {
+      cleanup = await saveCleanup(remaining);
+    } catch {
+      cleanupPersisted = false;
+    }
+    if (!remaining.length && cleanupPersisted) {
+      return { manifest: saved, cleanup: [] };
+    }
+    const failures = (remaining.length ? remaining : pending).map(
+      ({ id, path, message }) => ({ id, path, message }),
+    );
+    const error = new Error(
+      remaining.length
+        ? `Vault cleanup still incomplete: ${removed} removed, ${remaining.length} could not be deleted. Tap Retry vault cleanup to retry the rest.`
+        : 'Vault files were removed, but the cleanup record could not be updated. Tap Retry vault cleanup to finish.',
+    );
+    error.code = 'VAULT_CLEAR_PARTIAL';
+    error.retryable = true;
+    error.manifest = saved;
+    error.failures = failures;
+    error.cleanup = remaining.length ? cleanup : pending;
+    error.cleanupPersisted = cleanupPersisted;
+    error.cleared = removed;
+    error.remaining = failures.length;
+    error.deleted = null;
+    error.unverified = false;
+    error.enumerationError = null;
+    throw error;
+  }
+
   // Public surface: everything queued (reads too, so a load never
   // observes a mid-clear/mid-sync manifest+tombstone pair).
   const loadManifest = () => enqueueVaultOperation(loadManifestInternal);
   const loadTombstones = () => enqueueVaultOperation(loadTombstonesInternal);
+  const loadCleanup = () => enqueueVaultOperation(loadCleanupInternal);
+  const loadVaultState = () => enqueueVaultOperation(loadVaultStateInternal);
   const saveManifest = manifest =>
     enqueueVaultOperation(() => saveManifestInternal(manifest));
   const syncVault = (favoriteWallpapers, options) =>
     enqueueVaultOperation(() => syncVaultInternal(favoriteWallpapers, options));
   const clearVault = () => enqueueVaultOperation(clearVaultInternal);
+  const retryCleanup = () => enqueueVaultOperation(retryCleanupInternal);
 
-  return { loadManifest, loadTombstones, saveManifest, syncVault, clearVault };
+  return {
+    loadManifest,
+    loadTombstones,
+    loadCleanup,
+    loadVaultState,
+    saveManifest,
+    syncVault,
+    clearVault,
+    retryCleanup,
+  };
 }
 
 const defaultService = createVaultService({
@@ -713,5 +1152,8 @@ const defaultService = createVaultService({
 });
 
 export const loadVaultManifest = defaultService.loadManifest;
+export const loadVaultCleanup = defaultService.loadCleanup;
+export const loadVaultState = defaultService.loadVaultState;
 export const syncVault = defaultService.syncVault;
 export const clearVault = defaultService.clearVault;
+export const retryVaultCleanup = defaultService.retryCleanup;

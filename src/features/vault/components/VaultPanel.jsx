@@ -11,9 +11,10 @@ import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { GlassCard, AppText, AppButton, Divider } from '../../../components';
 import {
-  loadVaultManifest,
+  loadVaultState,
   syncVault,
   clearVault,
+  retryVaultCleanup,
 } from '../../../services/vaultService';
 import { formatBytes, vaultStats } from '../../../utils/vault';
 import {
@@ -35,6 +36,14 @@ export function VaultPanel() {
     isReady,
   } = useFavorites();
   const [manifest, setManifest] = useState({});
+  // Unresolved cleanup (WS47) is tracked separately from the
+  // manifest: a companion-only (.backup) deletion failure leaves
+  // the manifest empty, so the retry button must key off this,
+  // not stats.count — otherwise it vanishes exactly when the
+  // partial-clear message says to tap it. Loaded from the
+  // persisted journal (+ orphan detection) on mount, so it also
+  // survives an app restart.
+  const [cleanupFailures, setCleanupFailures] = useState([]);
   // Load state is explicit: an unreadable vault (transient
   // storage failure) is 'unavailable' with a retry, never an
   // empty vault — showing "0 of N available offline" would claim
@@ -62,9 +71,10 @@ export function VaultPanel() {
     setLoadStatus('loading');
     setLoadError('');
     try {
-      const loaded = await loadVaultManifest();
+      const loaded = await loadVaultState();
       if (!mountedRef.current) return;
-      setManifest(loaded);
+      setManifest(loaded.manifest);
+      setCleanupFailures(loaded.cleanup || []);
       setLoadStatus('ready');
     } catch (error) {
       if (!mountedRef.current) return;
@@ -110,6 +120,9 @@ export function VaultPanel() {
         onProgress: setProgress,
       });
       setManifest(result.manifest);
+      if (Array.isArray(result.cleanup)) {
+        setCleanupFailures(result.cleanup);
+      }
       setLoadStatus('ready');
       setLoadError('');
       await resyncAutomation(result.manifest);
@@ -145,6 +158,27 @@ export function VaultPanel() {
     }
   };
 
+  // Shared partial-failure handling: remaining entries stay in
+  // the manifest and unresolved deletions stay in the cleanup
+  // journal state, so the retry button below stays rendered
+  // even when the manifest is empty (companion-only failure).
+  const applyPartialError = async error => {
+    if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
+      setLoadStatus('unavailable');
+      setLoadError(error.message);
+    }
+    if (error?.code === 'VAULT_CLEAR_PARTIAL') {
+      if (error.manifest) {
+        setManifest(error.manifest);
+        await resyncAutomation(error.manifest);
+      }
+      const cleanup = error.cleanup || error.failures;
+      if (Array.isArray(cleanup)) {
+        setCleanupFailures(cleanup);
+      }
+    }
+  };
+
   const handleClear = () => {
     Alert.alert(
       'Clear offline vault?',
@@ -159,22 +193,13 @@ export function VaultPanel() {
             try {
               const cleared = await clearVault();
               setManifest(cleared);
+              setCleanupFailures([]);
               setLoadStatus('ready');
               setLoadError('');
               await resyncAutomation(cleared);
               setMessage('Vault cleared. Rotation will use remote URLs again.');
             } catch (error) {
-              if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
-                setLoadStatus('unavailable');
-                setLoadError(error.message);
-              }
-              if (error?.code === 'VAULT_CLEAR_PARTIAL' && error.manifest) {
-                // Partial clear: remaining entries stay in the
-                // manifest (stats + Clear button stay accurate) and
-                // Clear retries just the rest.
-                setManifest(error.manifest);
-                await resyncAutomation(error.manifest);
-              }
+              await applyPartialError(error);
               setMessage(error?.message || 'Could not clear the vault.');
             } finally {
               setBusy(false);
@@ -184,6 +209,41 @@ export function VaultPanel() {
       ],
     );
   };
+
+  // Targeted retry: deletes only the tracked leftover files,
+  // not any copies downloaded since the partial clear.
+  const handleRetryCleanup = () => {
+    Alert.alert(
+      'Retry vault cleanup?',
+      'Leftover vault files that could not be deleted earlier are removed from this device. Favourites themselves stay saved.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Retry cleanup',
+          style: 'destructive',
+          onPress: async () => {
+            setBusy(true);
+            try {
+              const result = await retryVaultCleanup();
+              setManifest(result.manifest);
+              setCleanupFailures(result.cleanup || []);
+              setLoadStatus('ready');
+              setLoadError('');
+              await resyncAutomation(result.manifest);
+              setMessage('Vault cleanup complete. Leftover files removed.');
+            } catch (error) {
+              await applyPartialError(error);
+              setMessage(error?.message || 'Could not finish vault cleanup.');
+            } finally {
+              setBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const hasCleanupPending = cleanupFailures.length > 0;
 
   return (
     <GlassCard variant="surface" padding="lg" radius="xl">
@@ -202,6 +262,16 @@ export function VaultPanel() {
               ? `${loadError} Your favourites and any downloaded copies are unchanged — retry to check again.`
               : vaultLoading
               ? 'Reading downloaded favourites on this device.'
+              : hasCleanupPending
+              ? `${cleanupFailures.length} leftover vault ${
+                  cleanupFailures.length === 1 ? 'file' : 'files'
+                } could not be deleted. Retry cleanup to remove ${
+                  cleanupFailures.length === 1 ? 'it' : 'them'
+                }.${
+                  stats.count > 0
+                    ? ` ${formatBytes(stats.totalBytes)} in app-private storage.`
+                    : ''
+                }`
               : stats.count > 0
               ? `${formatBytes(stats.totalBytes)} in app-private storage. Rotation prefers these copies, so it works in airplane mode.`
               : 'Download favourite originals to this device so rotation works with no network.'}
@@ -242,6 +312,17 @@ export function VaultPanel() {
         onPress={handleSync}
         accessibilityLabel="Download favourites for offline use"
       />
+      {loadStatus === 'ready' && hasCleanupPending && (
+        <AppButton
+          title="Retry vault cleanup"
+          variant="ghost"
+          disabled={busy}
+          leftIcon={<Trash2 size={16} color={theme.colors.danger} />}
+          onPress={handleRetryCleanup}
+          accessibilityLabel="Retry vault cleanup"
+          style={{ marginTop: theme.spacing.xs }}
+        />
+      )}
       {loadStatus === 'ready' && stats.count > 0 && (
         <AppButton
           title="Clear vault"

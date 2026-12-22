@@ -23,13 +23,14 @@ import { cursorErrorFromCode } from '../src/utils/pagination';
 import { ThemeProvider } from '../src/app/providers/ThemeProvider';
 import { FavoritesProvider } from '../src/app/providers/FavoritesProvider';
 import { VaultPanel } from '../src/features/vault/components/VaultPanel';
-import { loadVaultManifest } from '../src/services/vaultService';
+import { loadVaultState } from '../src/services/vaultService';
 
 jest.mock('../src/services/apiClient', () => ({ apiRequest: jest.fn() }));
 jest.mock('../src/services/vaultService', () => ({
-  loadVaultManifest: jest.fn(),
+  loadVaultState: jest.fn(),
   syncVault: jest.fn(),
   clearVault: jest.fn(),
+  retryVaultCleanup: jest.fn(),
 }));
 jest.mock('../src/services/automationService', () => ({
   loadAutomation: jest.fn(async () => ({ enabled: false })),
@@ -271,7 +272,7 @@ describe('WS43 refresh signal', () => {
 });
 
 describe('WS42 vault unreadable', () => {
-  beforeEach(() => loadVaultManifest.mockReset());
+  beforeEach(() => loadVaultState.mockReset());
 
   async function renderVault() {
     let renderer;
@@ -296,8 +297,8 @@ describe('WS42 vault unreadable', () => {
       'Vault storage is temporarily unavailable — nothing was changed. Please retry.',
     );
     failure.code = 'VAULT_STORAGE_UNAVAILABLE';
-    loadVaultManifest.mockRejectedValueOnce(failure);
-    loadVaultManifest.mockResolvedValue({});
+    loadVaultState.mockRejectedValueOnce(failure);
+    loadVaultState.mockResolvedValue({ manifest: {}, cleanup: [] });
 
     const renderer = await renderVault();
     const root = renderer.root;
@@ -313,7 +314,7 @@ describe('WS42 vault unreadable', () => {
     await act(async () => {
       retry.props.onPress();
     });
-    expect(loadVaultManifest).toHaveBeenCalledTimes(2);
+    expect(loadVaultState).toHaveBeenCalledTimes(2);
     expect(texts(root)).not.toContain('Offline vault unavailable');
     expect(
       texts(root).some(t => /favourites available offline/.test(t)),
@@ -324,7 +325,7 @@ describe('WS42 vault unreadable', () => {
   });
 
   test('successful empty load still reads as an empty vault', async () => {
-    loadVaultManifest.mockResolvedValue({});
+    loadVaultState.mockResolvedValue({ manifest: {}, cleanup: [] });
     const renderer = await renderVault();
     expect(texts(renderer.root)).not.toContain('Offline vault unavailable');
     expect(
