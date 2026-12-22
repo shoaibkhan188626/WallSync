@@ -46,7 +46,7 @@ function WallpaperCardComponent({
       }
       delayLongPress={350}
       accessibilityRole="button"
-      accessibilityLabel={`${metadata.title} by ${source.photographer}, ${source.provider}`}
+      accessibilityLabel={`${metadata.title || 'Wallpaper'}${source.photographer ? ` by ${source.photographer}` : ''}${source.provider ? `, ${source.provider}` : ''}`}
       accessibilityHint={
         onLongPress ? 'Long press for wallpaper options' : undefined
       }
@@ -128,7 +128,7 @@ function WallpaperCardComponent({
             style={styles.providerText}
             numberOfLines={1}
           >
-            {source.provider.toUpperCase()}
+            {(source.provider || 'Wallpaper').toUpperCase()}
           </AppText>
         </View>
 

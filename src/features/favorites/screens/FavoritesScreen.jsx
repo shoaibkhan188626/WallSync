@@ -231,7 +231,7 @@ export function FavoritesScreen({ navigation }) {
             }
             style={{ marginLeft: 6 }}
           >
-            All Favorites ({favoriteIds.length})
+            All Favourites ({favoriteIds.length})
           </AppText>
         </Pressable>
 

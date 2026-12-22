@@ -3,6 +3,8 @@ import ReactTestRenderer from 'react-test-renderer';
 import { ThemeProvider } from '../src/app/providers/ThemeProvider';
 import { CategoryPillList } from '../src/components/ui/CategoryPillList';
 import { SearchInput } from '../src/components/ui/SearchInput';
+import { WallpaperCard } from '../src/components/ui/WallpaperCard';
+import fs from 'fs';
 import { colors } from '../src/theme/color';
 
 test('dark background is #121212 with hairline border token', () => {
@@ -28,4 +30,17 @@ test('chips are 48dp with selected state; search input labelled', async () => {
   const input = renderer.root.findByProps({ accessibilityRole: 'search' });
   expect(input.props.accessibilityLabel).toBe('Search wallpapers...');
   await ReactTestRenderer.act(async () => renderer.unmount());
+});
+
+test('WS59-61 regressions', async () => {
+  const discover = fs.readFileSync('src/features/discover/screens/DiscoverScreen.jsx','utf8');
+  expect(discover).toContain('showFilters ?? hasFilter');
+  expect(discover).not.toContain('showFilters || hasFilter');
+  const fav = fs.readFileSync('src/features/favorites/screens/FavoritesScreen.jsx','utf8');
+  expect(fav).toContain('All Favourites (');
+  expect(fav).not.toContain('All Favorites (');
+  let r;
+  await ReactTestRenderer.act(async()=>{r=ReactTestRenderer.create(<ThemeProvider><WallpaperCard wallpaper={{id:'1',source:{previewUrl:'x'},metadata:{}}} onPress={()=>{}} /></ThemeProvider>);});
+  expect(r.root.findByProps({accessibilityLabel:'Wallpaper'})).toBeTruthy();
+  await ReactTestRenderer.act(async()=>r.unmount());
 });

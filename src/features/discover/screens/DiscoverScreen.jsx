@@ -97,7 +97,7 @@ export function DiscoverScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [automation, setAutomation] = useState(null);
-  const [showFilters, setShowFilters] = useState(false);
+  const [showFilters, setShowFilters] = useState(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -373,9 +373,9 @@ export function DiscoverScreen({ navigation }) {
         </View>
         <IconButton
           icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
-          accessibilityLabel={showFilters ? 'Hide filters' : 'Show filters'}
-          accessibilityState={{ expanded: showFilters || hasFilter }}
-          onPress={() => setShowFilters(value => !value)}
+          accessibilityLabel={(showFilters ?? hasFilter) ? 'Hide filters' : 'Show filters'}
+          accessibilityState={{ expanded: showFilters ?? hasFilter }}
+          onPress={() => setShowFilters(value => !(value ?? hasFilter))}
         />
       </View>
 
@@ -386,7 +386,7 @@ export function DiscoverScreen({ navigation }) {
         style={{ marginBottom: theme.spacing.sm }}
       />
 
-      {(showFilters || hasFilter) && (
+      {(showFilters ?? hasFilter) && (
         <>
       <CategoryPillList
         categories={WALLPAPER_PROVIDERS}
