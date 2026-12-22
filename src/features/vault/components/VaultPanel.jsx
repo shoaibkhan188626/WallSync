@@ -68,9 +68,14 @@ export function VaultPanel() {
     setLoadError('');
     try {
       const loaded = await loadVaultManifest();
+      // WS53: a cleanup-journal load failure is NOT an empty
+      // journal. Collapsing it to [] hid the Retry vault cleanup
+      // button for leftovers that may still exist; propagate it
+      // to the unavailable state below (visible, retryable load)
+      // exactly like a manifest load failure.
       const pending =
         typeof loadVaultCleanup === 'function'
-          ? await loadVaultCleanup().catch(() => [])
+          ? await loadVaultCleanup()
           : [];
       if (!mountedRef.current) return;
       setManifest(loaded);

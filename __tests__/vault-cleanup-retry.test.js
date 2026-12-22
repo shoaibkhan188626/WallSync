@@ -7,6 +7,8 @@ import fs from 'fs';
 import path from 'path';
 import {
   createVaultService,
+  VAULT_CLEANUP_BACKUP_KEY,
+  VAULT_CLEANUP_KEY,
   VAULT_MANIFEST_KEY,
 } from '../src/services/vaultService';
 
@@ -76,6 +78,189 @@ describe('WS47 vault cleanup retry', () => {
     await expect(restarted.loadCleanup()).resolves.toEqual([]);
   });
 
+  // Native double: main file deletes, companion .backup only
+  // deletes once state.backupDeletable flips.
+  function companionNative(state) {
+    return {
+      downloadToVault: async () => ({}),
+      clearVault: async () => {
+        state.clearCalls += 1;
+        return state.backupDeletable
+          ? {
+              deleted: ['/data/vault/a.jpg', '/data/vault/a.jpg.backup'],
+              failed: [],
+              complete: true,
+            }
+          : {
+              deleted: ['/data/vault/a.jpg'],
+              failed: [{ path: '/data/vault/a.jpg.backup', error: 'locked' }],
+              complete: false,
+            };
+      },
+      listVault: async () => [],
+      deleteVaultEntry: async target =>
+        target.endsWith('.backup') ? state.backupDeletable : true,
+    };
+  }
+
+  test('WS52: saveCleanup failure after clear does not commit empty manifest; restart still sees retry', async () => {
+    const base = fakeStorage({
+      [VAULT_MANIFEST_KEY]: envelope({ a: entry('a') }),
+    });
+    // Allow the write-ahead candidate journal (backup + primary),
+    // then fail every later cleanup-journal write: the exact
+    // post-clear saveCleanup(failures) cannot persist.
+    let cleanupWrites = 0;
+    let failCleanupAfter = 2;
+    const storage = {
+      map: base.map,
+      getItem: base.getItem,
+      setItem: async (k, v) => {
+        if (k === VAULT_CLEANUP_KEY || k === VAULT_CLEANUP_BACKUP_KEY) {
+          cleanupWrites += 1;
+          if (cleanupWrites > failCleanupAfter) {
+            throw new Error('storage down');
+          }
+        }
+        return base.setItem(k, v);
+      },
+    };
+    const state = { backupDeletable: false, clearCalls: 0 };
+    const svc = createVaultService({
+      storage,
+      nativeModule: companionNative(state),
+    });
+    const error = await svc.clearVault().catch(e => e);
+    expect(error.code).toBe('VAULT_CLEAR_PARTIAL');
+    expect(error.cleanupJournalPersisted).toBe(false);
+    expect(error.message).toMatch(/could not be saved/);
+    expect(error.cleanupPending.map(f => f.path)).toEqual([
+      '/data/vault/a.jpg.backup',
+    ]);
+    // The empty manifest was NOT committed over the journal
+    // failure: the raw entry is still stored.
+    expect(JSON.parse(base.map.get(VAULT_MANIFEST_KEY)).data.a).toBeTruthy();
+
+    // Simulated restart: visible manifest is empty (tombstoned)
+    // but the write-ahead journal keeps the retry visible instead
+    // of the companion becoming invisible/unretryable.
+    const restarted = createVaultService({
+      storage,
+      nativeModule: companionNative(state),
+    });
+    await expect(restarted.loadManifest()).resolves.toEqual({});
+    const pending = await restarted.loadCleanup();
+    expect(pending.length).toBeGreaterThan(0);
+    expect(pending.map(f => f.path)).toContain('/data/vault/a.jpg');
+
+    // Storage recovers and the companion unlocks: retry finishes.
+    failCleanupAfter = Infinity;
+    state.backupDeletable = true;
+    await expect(restarted.clearVault()).resolves.toEqual({});
+    await expect(restarted.loadCleanup()).resolves.toEqual([]);
+  });
+
+  test('WS52: journal primary write failure still recovers exact failures from newer .backup after restart', async () => {
+    const base = fakeStorage({
+      [VAULT_MANIFEST_KEY]: envelope({ a: entry('a') }),
+    });
+    // Fail only the cleanup PRIMARY from its second write on: the
+    // post-clear journal lands in .backup (written first) but not
+    // the primary, which still holds the write-ahead candidates.
+    let primaryWrites = 0;
+    let failPrimaryAfter = 1;
+    const storage = {
+      map: base.map,
+      getItem: base.getItem,
+      setItem: async (k, v) => {
+        if (k === VAULT_CLEANUP_KEY) {
+          primaryWrites += 1;
+          if (primaryWrites > failPrimaryAfter) {
+            throw new Error('primary write failed');
+          }
+        }
+        return base.setItem(k, v);
+      },
+    };
+    const state = { backupDeletable: false, clearCalls: 0 };
+    const svc = createVaultService({
+      storage,
+      nativeModule: companionNative(state),
+    });
+    const error = await svc.clearVault().catch(e => e);
+    expect(error.code).toBe('VAULT_CLEAR_PARTIAL');
+    expect(error.cleanupJournalPersisted).toBe(false);
+
+    const restarted = createVaultService({
+      storage,
+      nativeModule: companionNative(state),
+    });
+    await expect(restarted.loadCleanup()).resolves.toMatchObject([
+      { path: '/data/vault/a.jpg.backup' },
+    ]);
+
+    failPrimaryAfter = Infinity;
+    state.backupDeletable = true;
+    await expect(restarted.clearVault()).resolves.toEqual({});
+    await expect(restarted.loadCleanup()).resolves.toEqual([]);
+  });
+
+  test('WS52: cleanup journal unavailable up front aborts clear before any deletion', async () => {
+    const base = fakeStorage({
+      [VAULT_MANIFEST_KEY]: envelope({ a: entry('a') }),
+    });
+    const storage = {
+      map: base.map,
+      getItem: base.getItem,
+      setItem: async (k, v) => {
+        if (k === VAULT_CLEANUP_KEY || k === VAULT_CLEANUP_BACKUP_KEY) {
+          throw new Error('storage down');
+        }
+        return base.setItem(k, v);
+      },
+    };
+    const state = { backupDeletable: false, clearCalls: 0 };
+    const svc = createVaultService({
+      storage,
+      nativeModule: companionNative(state),
+    });
+    const error = await svc.clearVault().catch(e => e);
+    expect(error.code).toBe('VAULT_STORAGE_UNAVAILABLE');
+    expect(state.clearCalls).toBe(0);
+
+    const restarted = createVaultService({
+      storage,
+      nativeModule: companionNative(state),
+    });
+    await expect(restarted.loadManifest()).resolves.toMatchObject({
+      a: { path: '/data/vault/a.jpg' },
+    });
+    await expect(restarted.loadCleanup()).resolves.toEqual([]);
+  });
+
+  test('WS53: cleanup journal load failure rejects instead of collapsing to empty', async () => {
+    const base = fakeStorage({
+      [VAULT_MANIFEST_KEY]: envelope({ a: entry('a') }),
+    });
+    const storage = {
+      map: base.map,
+      getItem: async k => {
+        if (k === VAULT_CLEANUP_KEY || k === VAULT_CLEANUP_BACKUP_KEY) {
+          throw new Error('read failed');
+        }
+        return base.getItem(k);
+      },
+      setItem: base.setItem,
+    };
+    const svc = createVaultService({
+      storage,
+      nativeModule: companionNative({ backupDeletable: true, clearCalls: 0 }),
+    });
+    await expect(svc.loadCleanup()).rejects.toMatchObject({
+      code: 'VAULT_STORAGE_UNAVAILABLE',
+    });
+  });
+
   test('panel renders retry from cleanupPending even when stats.count is 0', () => {
     const panel = fs.readFileSync(
       path.join(
@@ -88,5 +273,7 @@ describe('WS47 vault cleanup retry', () => {
     expect(panel).toContain('cleanupPending.length > 0');
     expect(panel).toContain("'Retry vault cleanup'");
     expect(panel).toContain('loadVaultCleanup');
+    // WS53: cleanup load errors must not collapse to an empty journal.
+    expect(panel).not.toContain('loadVaultCleanup().catch');
   });
 });
