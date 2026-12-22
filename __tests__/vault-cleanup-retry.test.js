@@ -494,6 +494,115 @@ describe('WS47 vault cleanup retry', () => {
     expect(JSON.parse(base.map.get(VAULT_MANIFEST_KEY)).data).toEqual({});
   });
 
+  test.each([
+    [
+      'enumeration error + listing failure',
+      async () => ({
+        deleted: [],
+        failed: [],
+        complete: false,
+        enumerationError: 'Vault directory could not be listed.',
+      }),
+    ],
+    [
+      'structured incomplete + listing failure',
+      async () => ({ deleted: [], failed: [], complete: false }),
+    ],
+    ['legacy clear + listing failure', async () => true],
+    [
+      'native clear throws + listing failure',
+      async () => {
+        throw new Error('native boom');
+      },
+    ],
+  ])(
+    'WS57: empty-manifest %s is unverified partial, marker survives restart',
+    async (_name, failingClear) => {
+      const storage = fakeStorage();
+      let verified = false;
+      const nativeModule = {
+        downloadToVault: async () => ({}),
+        clearVault: async () =>
+          verified
+            ? { deleted: [], failed: [], complete: true }
+            : failingClear(),
+        listVault: async () => {
+          if (!verified) throw new Error('unreadable');
+          return [];
+        },
+        deleteVaultEntry: async () => true,
+      };
+      const svc = createVaultService({ storage, nativeModule });
+      const error = await svc.clearVault().catch(e => e);
+      // No manifest entry exists to attach the failure to, but an
+      // unverified empty result must never report success or clear
+      // the durable marker: orphan mains/companions may remain.
+      expect(error.code).toBe('VAULT_CLEAR_PARTIAL');
+      expect(error.unverified).toBe(true);
+      expect(error.manifest).toEqual({});
+      expect(error.cleanupPending.map(f => f.path)).toEqual([
+        VAULT_CLEAR_PENDING_PATH,
+      ]);
+      expect(error.message).toMatch(/could not be verified/);
+      expect(error.message).toMatch(/Retry vault cleanup/);
+
+      const restarted = createVaultService({ storage, nativeModule });
+      await expect(restarted.loadCleanup()).resolves.toMatchObject([
+        { path: VAULT_CLEAR_PENDING_PATH },
+      ]);
+
+      verified = true;
+      await expect(restarted.clearVault()).resolves.toEqual({});
+      await expect(restarted.loadCleanup()).resolves.toEqual([]);
+    },
+  );
+
+  test('WS57: enumeration error preserves marker even when known entries are proven gone', async () => {
+    const storage = fakeStorage({
+      [VAULT_MANIFEST_KEY]: envelope({ a: entry('a') }),
+    });
+    let verified = false;
+    const nativeModule = {
+      downloadToVault: async () => ({}),
+      clearVault: async () =>
+        verified
+          ? {
+              deleted: ['/data/vault/a.jpg', '/data/vault/a.jpg.backup'],
+              failed: [],
+              complete: true,
+            }
+          : {
+              deleted: ['/data/vault/a.jpg'],
+              failed: [],
+              complete: false,
+              enumerationError: 'Vault directory could not be listed.',
+            },
+      // Listing proves the known main is gone; it cannot prove
+      // unknown companion/orphan files are gone.
+      listVault: async () => [],
+      deleteVaultEntry: async () => true,
+    };
+    const svc = createVaultService({ storage, nativeModule });
+    const error = await svc.clearVault().catch(e => e);
+    expect(error.code).toBe('VAULT_CLEAR_PARTIAL');
+    expect(error.unverified).toBe(true);
+    expect(error.enumerationError).toMatch(/could not be listed/);
+    expect(error.manifest).toEqual({});
+    expect(error.cleanupPending.map(f => f.path)).toEqual([
+      VAULT_CLEAR_PENDING_PATH,
+    ]);
+
+    const restarted = createVaultService({ storage, nativeModule });
+    await expect(restarted.loadManifest()).resolves.toEqual({});
+    await expect(restarted.loadCleanup()).resolves.toMatchObject([
+      { path: VAULT_CLEAR_PENDING_PATH },
+    ]);
+
+    verified = true;
+    await expect(restarted.clearVault()).resolves.toEqual({});
+    await expect(restarted.loadCleanup()).resolves.toEqual([]);
+  });
+
   test('panel renders retry from cleanupPending even when stats.count is 0', () => {
     const panel = fs.readFileSync(
       path.join(

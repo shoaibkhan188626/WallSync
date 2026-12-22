@@ -871,6 +871,40 @@ export function createVaultService({
         }
       }
     }
+    // WS57: unverified deletion must not report success just
+    // because there is no known entry left to attach a failure
+    // to. An enumeration error means unknown orphan/companion
+    // files may remain even when every known entry is proven
+    // gone; a structured incomplete result with no explicit
+    // failures, a native clear that threw, and a legacy clear
+    // whose listing failed on an empty manifest likewise prove
+    // nothing about leftovers. Preserve the durable clearPending
+    // marker (synthetic failure below; saveCleanup keeps
+    // clearPending=true) and surface a retryable partial instead
+    // of clearing the journal on the success path. Explicit
+    // structured failures that per-file retry resolved, and
+    // legacy clears verified per-entry, remain proven success.
+    const clearUnverified = Boolean(
+      structured?.enumerationError ||
+        (structured &&
+          !structured.complete &&
+          structured.failed.length === 0) ||
+        nativeClearError ||
+        (!structured &&
+          remainingPaths === null &&
+          entries.length === 0 &&
+          nativeModule &&
+          platformOS === 'android'),
+    );
+    if (clearUnverified && !unverifiedReason) {
+      unverifiedReason =
+        nativeClearError?.message ||
+        listingError?.message ||
+        'Native vault clear could not be verified.';
+    }
+    if (clearUnverified && failureByPath.size === 0) {
+      noteFailure(VAULT_CLEAR_PENDING_PATH, unverifiedReason);
+    }
     const failures = [...failureByPath.values()];
 
     if (!failures.length) {
@@ -973,8 +1007,14 @@ export function createVaultService({
       ? ''
       : ' The cleanup list could not be saved in full, so tap retry now' +
         '; the pending cleanup is still recorded for after a restart.';
+    const unverifiedOnly =
+      failures.length === 1 &&
+      failures[0].path === VAULT_CLEAR_PENDING_PATH;
     const error = new Error(
-      (remainingEntries.length === 0
+      (unverifiedOnly
+        ? 'Vault clear could not be verified, so leftover files may ' +
+          'remain. Tap Retry vault cleanup to try again.'
+        : remainingEntries.length === 0
         ? `Vault cleared, but ${failures.length} leftover file${failures.length === 1 ? '' : 's'} could not be deleted. Tap Retry vault cleanup to try again.`
         : `Vault partially cleared: ${cleared} removed, ${failures.length} could not be deleted. Tap Clear vault to retry the rest.`) +
         journalNote,
@@ -990,7 +1030,7 @@ export function createVaultService({
     error.remaining = failures.length;
     // Structured per-file detail from native, when it reported it.
     error.deleted = structured ? structured.deleted : null;
-    error.unverified = Boolean(unverifiedReason);
+    error.unverified = Boolean(clearUnverified || unverifiedReason);
     error.enumerationError = structured?.enumerationError || null;
     throw error;
   }
