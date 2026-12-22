@@ -94,6 +94,12 @@ export function PhotographerScreen({ route, navigation }) {
       if (result.fetchFailed) {
         if (replace) {
           feed.clear();
+          // Preserve backend hasMore/page through the clear so a
+          // partial-empty creator page can offer Load More
+          // alongside Retry instead of stranding at page 1.
+          feed.setPage(result.page || 1);
+          feed.setHasMore(Boolean(result.hasMore));
+          setPartial(Boolean(result.partial));
           setError(result.warning || 'Could not load this creator.');
         } else {
           setLoadMoreError(
@@ -103,6 +109,10 @@ export function PhotographerScreen({ route, navigation }) {
         return false;
       }
       setPartial(Boolean(result.partial));
+      // A successful Load More after a partial-empty first page
+      // clears the stale error card.
+      setError(null);
+      setLoadMoreError(null);
       return true;
     },
   });
@@ -172,7 +182,7 @@ export function PhotographerScreen({ route, navigation }) {
     });
   };
 
-  const renderStateCard = ({ icon, title, body, actionTitle, onAction }) => (
+  const renderStateCard = ({ icon, title, body, actionTitle, onAction, secondaryActionTitle, onSecondaryAction }) => (
     <GlassCard variant="glass" padding="xl" style={{ marginTop: theme.spacing.sm }}>
       <View style={styles.emptyContent}>
         <View
@@ -204,6 +214,15 @@ export function PhotographerScreen({ route, navigation }) {
             size="sm"
             onPress={onAction}
             style={{ marginTop: theme.spacing.md }}
+          />
+        )}
+        {secondaryActionTitle && (
+          <AppButton
+            title={secondaryActionTitle}
+            variant="glass"
+            size="sm"
+            onPress={onSecondaryAction}
+            style={{ marginTop: theme.spacing.sm }}
           />
         )}
       </View>
@@ -316,6 +335,11 @@ export function PhotographerScreen({ route, navigation }) {
         body: error,
         actionTitle: 'Retry',
         onAction: () => loadPage(1, true),
+        secondaryActionTitle:
+          hasMore && page < FEED_MAX_PAGE && !loadMoreError
+            ? 'Load more results'
+            : undefined,
+        onSecondaryAction: () => loadPage(page + 1, false),
       });
     }
     if (isUnsupported) {
@@ -336,6 +360,11 @@ export function PhotographerScreen({ route, navigation }) {
           : `This creator has no wallpapers WallSync can show on ${providerName} right now.`,
       actionTitle: 'Retry',
       onAction: () => loadPage(1, true),
+      secondaryActionTitle:
+        hasMore && page < FEED_MAX_PAGE && !loadMoreError
+          ? 'Load more results'
+          : undefined,
+      onSecondaryAction: () => loadPage(page + 1, false),
     });
   };
 

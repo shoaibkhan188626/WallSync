@@ -1,7 +1,6 @@
 import { apiRequest } from '../src/services/apiClient';
 import { searchRemoteWallpapers } from '../src/services/wallpaperApi';
 import { resolveHasMore } from '../src/utils/pagination';
-import { filterRelevantSearchResults } from '../src/utils/searchRelevance';
 import { vaultOriginalUrl, normalizeVaultManifest } from '../src/utils/vault';
 import { createVaultService } from '../src/services/vaultService';
 import { appendHistory } from '../src/utils/history';
@@ -18,29 +17,28 @@ const item = (id, title, tags = []) => ({
 describe('on-device issues', () => {
   beforeEach(() => apiRequest.mockReset());
 
-  test('gibberish search returns empty, not unrelated fallback', async () => {
+  test('backend relevance is authoritative: items shown exactly as returned', async () => {
+    // WS-11: the duplicate frontend relevance filter is gone. If
+    // the backend returns items for a gibberish/multilingual/
+    // category query, the frontend must not second-guess them
+    // away; an empty backend page is the empty state.
     apiRequest.mockResolvedValue({
       data: [item('a', 'Concert wall'), item('b', 'El Greco portrait')],
       meta: { hasMore: true },
     });
     const r = await searchRemoteWallpapers({ query: 'zzqxwkj nonexistent subject 12345' });
-    expect(r.items).toEqual([]);
-    // Backend hasMore is preserved through the relevance guard:
-    // a later page may hold relevant items.
+    expect(r.items.map(i => i.id)).toEqual(['a', 'b']);
     expect(r.meta.hasMore).toBe(true);
     expect(r.fetchFailed).toBe(false);
   });
 
-  test('relevant search results survive the guard', async () => {
+  test('search results survive verbatim, no token-overlap judgement', async () => {
     apiRequest.mockResolvedValue({
       data: [item('a', 'Mountain lake at dawn'), item('b', 'Concert wall')],
       meta: { hasMore: false },
     });
     const r = await searchRemoteWallpapers({ query: 'mountain lake' });
-    expect(r.items.map(i => i.id)).toEqual(['a']);
-    expect(filterRelevantSearchResults([item('c', 'x', ['lake'])], 'lake')).toHaveLength(1);
-    // Regression: substring "subject" in ARTIC tag "Christian subjects"
-    expect(filterRelevantSearchResults([item('d', 'Assumption', ['Christian subjects'])], 'zzqxwkj nonexistent subject 12345')).toHaveLength(0);
+    expect(r.items.map(i => i.id)).toEqual(['a', 'b']);
   });
 
   test('partial short page still hasMore so feed can continue', () => {

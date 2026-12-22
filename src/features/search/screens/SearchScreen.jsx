@@ -254,6 +254,15 @@ export function SearchScreen({ navigation }) {
     if (loading) {
       return null;
     }
+    const emptyState = resolveEmptyFeedState({
+      fetchFailed,
+      hasFilter: true,
+      partial,
+      serviceUnavailable,
+      hasMore,
+      page,
+      maxPage: FEED_MAX_PAGE,
+    });
 
     return (
       <GlassCard
@@ -278,7 +287,7 @@ export function SearchScreen({ navigation }) {
           <AppText variant="subheading" align="center">
             {!hasActiveFilter
               ? 'Search across verified photography APIs'
-              : resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).title}
+              : emptyState.title}
           </AppText>
 
           <AppText
@@ -288,7 +297,7 @@ export function SearchScreen({ navigation }) {
           >
             {!hasActiveFilter
               ? 'Filter by category, source, tone or colour, or enter a subject above.'
-              : resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).body}
+              : emptyState.body}
           </AppText>
           {hasActiveFilter && fetchFailed && (
             <AppButton
@@ -299,11 +308,13 @@ export function SearchScreen({ navigation }) {
               style={{ marginTop: theme.spacing.md }}
             />
           )}
-          {hasActiveFilter && !fetchFailed && hasMore && page < FEED_MAX_PAGE && (
-            // This page held no relevant matches but the backend
-            // says more pages exist (hasMore preserved through the
-            // relevance guard): offer the continuation explicitly,
-            // an empty list may never fire onEndReached.
+          {hasActiveFilter && emptyState.showLoadMore && !loadMoreError && (
+            // Empty page (including partial-empty) but the backend
+            // says more pages exist (hasMore preserved): offer the
+            // continuation explicitly alongside Retry — an empty
+            // list may never fire onEndReached. Suppressed while a
+            // load-more error is showing, whose footer retry
+            // already re-requests the same failed page.
             <AppButton
               title="Load more results"
               variant="glass"

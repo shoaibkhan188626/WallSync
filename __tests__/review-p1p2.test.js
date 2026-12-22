@@ -1,9 +1,9 @@
 /**
- * ChatGPT/Claude review P1/P2 fixes: non-Latin search tokens,
- * gibberish/no-token empty state, vault replacement atomicity and
- * zero-dimension handling, rotation failure-record cap.
- * (Partial/contract cases live in partial-response.test.js against
- * the shared backend fixture.)
+ * ChatGPT/Claude review P1/P2 fixes: vault replacement atomicity
+ * and zero-dimension handling, rotation failure-record cap.
+ * Search relevance is backend-authoritative since iteration 2
+ * (WS-11, see review-iteration2.test.js); partial/contract cases
+ * live in partial-response.test.js against the shared fixture.
  */
 import fs from 'fs';
 import path from 'path';
@@ -12,10 +12,6 @@ import {
   fetchPhotographerWallpapers,
   searchRemoteWallpapers,
 } from '../src/services/wallpaperApi';
-import {
-  filterRelevantSearchResults,
-  queryTokens,
-} from '../src/utils/searchRelevance';
 import {
   hasInvalidVaultDimensions,
   isVerifiedVaultDownload,
@@ -36,72 +32,34 @@ const item = (id, title, tags = []) => ({
   metadata: { title, tags, categories: [] },
 });
 
-describe('non-Latin search tokens', () => {
+describe('backend-authoritative search (WS-11)', () => {
   beforeEach(() => apiRequest.mockReset());
 
-  test('Hindi, Marathi and Urdu queries produce tokens', () => {
-    expect(queryTokens('पहाड़ झील')).toEqual(['पहाड़', 'झील']);
-    expect(queryTokens('निसर्ग पाऊस')).toEqual(['निसर्ग', 'पाऊस']);
-    expect(queryTokens('پہاڑ جھیل')).toEqual(['پہاڑ', 'جھیل']);
-    // Two-letter tokens survive (short Urdu word, Latin gibberish).
-    expect(queryTokens('گل')).toEqual(['گل']);
-    expect(queryTokens('zz qq')).toEqual(['zz', 'qq']);
+  test('multilingual query is sent to backend and its items kept verbatim', async () => {
+    for (const query of ['पहाड़ झील', 'निसर्ग पाऊस', 'پہاڑ جھیل', 'گل', 'zz qq']) {
+      apiRequest.mockResolvedValue({
+        data: [item('a', 'Concert wall')],
+        meta: { page: 1, pageSize: 20, count: 1, hasMore: true },
+      });
+      const r = await searchRemoteWallpapers({ query });
+      expect(r.items.map(i => i.id)).toEqual(['a']);
+      expect(r.meta.hasMore).toBe(true);
+      const url = apiRequest.mock.calls.at(-1)[0];
+      expect(new URLSearchParams(url.split('?')[1]).get('q')).toBe(query);
+    }
   });
 
-  test('non-Latin query matches non-Latin metadata, drops fuzzy fallbacks', () => {
-    const items = [
-      item('a', 'पहाड़ पर सूर्योदय'),
-      item('b', 'Concert wall'),
-      item('c', 'نيسرگ', ['پہاڑ']),
-    ];
-    expect(
-      filterRelevantSearchResults(items, 'पहाड़').map(i => i.id),
-    ).toEqual(['a']);
-    expect(
-      filterRelevantSearchResults(items, 'پہاڑ').map(i => i.id),
-    ).toEqual(['c']);
-    expect(
-      filterRelevantSearchResults([item('d', 'निसर्ग दृश्य')], 'निसर्ग'),
-    ).toHaveLength(1);
-  });
-
-  test('non-Latin query with no matching metadata empties, not fallback', async () => {
-    // Regression: [^a-z0-9] tokenisation dropped every Hindi
-    // token, so the guard kept provider fuzzy fallbacks.
-    apiRequest.mockResolvedValue({
-      data: [item('a', 'Concert wall'), item('b', 'El Greco portrait')],
-      meta: { page: 1, pageSize: 20, count: 2, hasMore: true },
-    });
-    const r = await searchRemoteWallpapers({ query: 'पहाड़' });
-    expect(r.items).toEqual([]);
-    expect(r.fetchFailed).toBe(false);
-    expect(r.meta.hasMore).toBe(true);
-  });
-
-  test('gibberish zz qq empties instead of keeping fallbacks', async () => {
-    apiRequest.mockResolvedValue({
-      data: [item('a', 'Concert wall')],
-      meta: { page: 1, pageSize: 20, count: 1, hasMore: true },
-    });
-    const r = await searchRemoteWallpapers({ query: 'zz qq' });
-    expect(r.items).toEqual([]);
-    expect(r.fetchFailed).toBe(false);
-  });
-
-  test('no-token query is a terminal empty state, hasMore discarded', async () => {
-    for (const query of ['wallpaper hd', '!!!', 'x']) {
+  test('no-token query no longer discards backend items or hasMore', async () => {
+    for (const query of ['wallpaper hd', '!!!', 'x', '']) {
       apiRequest.mockResolvedValue({
         data: [item('a', 'Mountain lake')],
         meta: { page: 1, pageSize: 20, count: 1, hasMore: true },
       });
-      const r = await searchRemoteWallpapers({ query });
-      expect(r.items).toEqual([]);
-      expect(r.meta.hasMore).toBe(false);
+      const r = await searchRemoteWallpapers({ query, category: 'nature' });
+      expect(r.items.map(i => i.id)).toEqual(['a']);
+      expect(r.meta.hasMore).toBe(true);
       expect(r.fetchFailed).toBe(false);
     }
-    expect(filterRelevantSearchResults([item('a', 'Lake')], 'the wallpaper')).toEqual([]);
-    // Empty query text (category-only search) is not judged.
-    expect(filterRelevantSearchResults([item('a', 'Lake')], '')).toHaveLength(1);
   });
 });
 

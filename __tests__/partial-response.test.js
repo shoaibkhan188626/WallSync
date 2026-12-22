@@ -116,10 +116,9 @@ describe('partial API responses (shared backend meta fixture)', () => {
     expect(c.providersAttempted).toBeNull();
   });
 
-  test('partial search emptied by relevance guard is partial-empty, hasMore preserved', async () => {
-    // Regression: relevance-emptied partial pages used to discard
-    // hasMore and render the ordinary empty state, although the
-    // providers that never answered might hold the matches.
+  test('partial search with backend items is usable, items verbatim, hasMore preserved', async () => {
+    // WS-11: no frontend relevance guard empties the page; a
+    // partial page WITH items is usable with a warning.
     apiRequest.mockResolvedValue({
       data: [item('a', 'Concert wall'), item('b', 'El Greco portrait')],
       meta: {
@@ -132,23 +131,21 @@ describe('partial API responses (shared backend meta fixture)', () => {
       },
     });
     const r = await searchRemoteWallpapers({ query: 'mountain lake' });
-    expect(r.items).toEqual([]);
+    expect(r.items.map(i => i.id)).toEqual(['a', 'b']);
     expect(r.meta.hasMore).toBe(true);
-    expect(r.meta.count).toBe(0);
-    expect(r.fetchFailed).toBe(true);
-    expect(r.serviceUnavailable).toBe(false);
-    expect(emptyKind(r)).toBe('partial-empty');
+    expect(r.meta.count).toBe(2);
+    expect(r.fetchFailed).toBe(false);
+    expect(r.warning).toMatch(/incomplete/i);
   });
 
-  test('complete search emptied by relevance guard is no-matches, hasMore preserved', async () => {
+  test('complete search items are backend-authoritative, hasMore preserved', async () => {
     apiRequest.mockResolvedValue({
       data: [item('a', 'Concert wall')],
       meta: { page: 1, pageSize: 20, count: 1, hasMore: true },
     });
     const r = await searchRemoteWallpapers({ query: 'mountain lake' });
-    expect(r.items).toEqual([]);
+    expect(r.items.map(i => i.id)).toEqual(['a']);
     expect(r.meta.hasMore).toBe(true);
     expect(r.fetchFailed).toBe(false);
-    expect(emptyKind(r)).toBe('no-matches');
   });
 });

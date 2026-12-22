@@ -295,6 +295,9 @@ export function DiscoverScreen({ navigation }) {
     hasFilter,
     partial,
     serviceUnavailable,
+    hasMore,
+    page,
+    maxPage: FEED_MAX_PAGE,
   });
 
   const { openWallpaperActions, actionSheetProps } =
@@ -487,6 +490,18 @@ export function DiscoverScreen({ navigation }) {
                   size="sm"
                   onPress={handleRetry}
                   style={[styles.retryButton, { marginTop: theme.spacing.md }]}
+                />
+              )}
+              {emptyState.showLoadMore && !loadMoreError && (
+                // Partial-empty / empty page with backend hasMore:
+                // Load More alongside Retry (same filtered
+                // selection + seed via handleEndReached).
+                <AppButton
+                  title="Load more results"
+                  variant="glass"
+                  size="sm"
+                  onPress={handleEndReached}
+                  style={[styles.retryButton, { marginTop: theme.spacing.sm }]}
                 />
               )}
             </GlassCard>

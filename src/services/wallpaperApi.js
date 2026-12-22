@@ -17,10 +17,6 @@ import {
   normalizePhotographerInfo,
   normalizePhotographerResponse,
 } from '../utils/photographer';
-import {
-  filterRelevantSearchResults,
-  queryTokens,
-} from '../utils/searchRelevance';
 
 // Respect backend 429 Retry-After: do not hammer while cooling down.
 let rateLimitedUntil = 0;
@@ -40,24 +36,43 @@ function noteRateLimit(error) {
   }
 }
 /**
- * Partial-response classification against the backend contract as
- * actually sent today (wallsync_backend feedResponse): meta carries
- * `partial: true` only when the page was cut short, and
- * `providerWarnings: [{provider, message}]` only when a provider
- * failed/timed out. It does NOT send providersAttempted /
- * providersFailed / allProvidersFailed, so "all providers failed"
- * must never be inferred from warnings alone — with only
- * partial+providerWarnings an empty page is partial-empty (some
- * sources did not answer), not proven service-unavailable.
- *
- * If/when the backend adds providersAttempted/providersFailed (or
- * an explicit allProvidersFailed), both shapes are honoured: the
- * counts are read from meta or the photographer data envelope, and
- * allProvidersFailed is derived only from real counts. Unknown
- * counts surface as null, never as an invented number. The shared
- * fixture in __tests__/fixtures/backend-feed-meta.json pins both
- * shapes; keep it in sync with the backend repo's copy.
+ * Partial-response classification. Backend contract (iteration 2):
+ * meta carries `partial` when the page was cut short,
+ * `providerWarnings: [{provider, message}]` for failed providers,
+ * and `providersAttempted` / `providersFailed` as ARRAYS of provider
+ * ids (e.g. attempted ['nasa','wikimedia'], failed ['nasa']).
+ * Older numeric counts and an explicit allProvidersFailed are still
+ * honoured so a mixed-version backend cannot break classification.
+ * Counts exposed to callers are always numbers (array lengths,
+ * de-duplicated) or null when genuinely unknown — never invented
+ * from warnings alone. The id lists are exposed alongside as
+ * providersAttemptedList / providersFailedList (null when the
+ * backend sent counts/absent). The shared fixture in
+ * __tests__/fixtures/backend-feed-meta.json pins every shape.
  */
+function providerIdList(value) {
+  if (!Array.isArray(value)) return null;
+  const ids = [];
+  for (const entry of value) {
+    const raw =
+      typeof entry === 'string'
+        ? entry
+        : entry && typeof entry === 'object'
+          ? entry.provider ?? entry.id ?? entry.name
+          : null;
+    const id = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function providerCount(value, list) {
+  if (list) return list.length;
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
 export function classifyPartialResponse(response) {
   const meta = response?.meta || {};
   const data =
@@ -69,39 +84,52 @@ export function classifyPartialResponse(response) {
       : Array.isArray(response?.providerWarnings)
         ? response.providerWarnings
         : [];
-  // Warnings present means a provider did not answer, whatever a
-  // stale explicit partial flag says.
-  const partial = Boolean(
-    meta.partial || data.partial || response?.partial || providerWarnings.length,
-  );
-  const countOrNull = value => {
-    if (value === undefined || value === null || value === '') return null;
-    const n = Number(value);
-    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
-  };
-  const providersAttempted = countOrNull(
+  const attemptedRaw =
     meta.providersAttempted ??
-      data.providersAttempted ??
-      meta.providerCount ??
-      meta.providersTotal,
-  );
+    data.providersAttempted ??
+    response?.providersAttempted ??
+    meta.providerCount ??
+    meta.providersTotal;
+  const failedRaw =
+    meta.providersFailed ?? data.providersFailed ?? response?.providersFailed;
+  const providersAttemptedList = providerIdList(attemptedRaw);
+  const providersFailedList = providerIdList(failedRaw);
+  const providersAttempted = providerCount(attemptedRaw, providersAttemptedList);
   const providersFailed =
-    countOrNull(meta.providersFailed ?? data.providersFailed) ??
+    providerCount(failedRaw, providersFailedList) ??
     (providersAttempted !== null ? providerWarnings.length : null);
+  // Warnings / a non-empty failed list mean a provider did not
+  // answer, whatever a stale explicit partial flag says.
+  const partial = Boolean(
+    meta.partial ||
+      data.partial ||
+      response?.partial ||
+      providerWarnings.length ||
+      (providersFailed !== null && providersFailed > 0),
+  );
   const explicitAllFailed =
     meta.allProvidersFailed ?? data.allProvidersFailed ?? response?.allProvidersFailed;
+  // With both id lists, only failures among attempted providers
+  // count toward "all failed" (a stray id must not prove it).
+  const failedAmongAttempted =
+    providersAttemptedList && providersFailedList
+      ? providersFailedList.filter(id => providersAttemptedList.includes(id))
+          .length
+      : providersFailed;
   const allProvidersFailed =
     explicitAllFailed === true ||
     (partial &&
       providersAttempted !== null &&
       providersAttempted > 0 &&
-      providersFailed !== null &&
-      providersFailed >= providersAttempted);
+      failedAmongAttempted !== null &&
+      failedAmongAttempted >= providersAttempted);
   return {
     partial,
     providerWarnings,
     providersAttempted,
     providersFailed,
+    providersAttemptedList,
+    providersFailedList,
     allProvidersFailed,
   };
 }
@@ -118,6 +146,10 @@ function errorResult({ error, page, fallbackItems }) {
     fetchFailed: true,
     partial: false,
     providerWarnings: [],
+    providersAttempted: null,
+    providersFailed: null,
+    providersAttemptedList: null,
+    providersFailedList: null,
     allProvidersFailed: false,
     serviceUnavailable: false,
     isOfflineFallback: !isValidation,
@@ -180,7 +212,6 @@ async function fetchFeed({
   timeoutMs,
   page,
   fallbackItems,
-  relevanceQuery = null,
 }) {
   try {
     const blocked = cooldownError();
@@ -188,48 +219,43 @@ async function fetchFeed({
     const response = await apiRequest(`${path}?${params.toString()}`, {
       timeoutMs,
     });
-    // Search only: drop provider fuzzy-match fallbacks with zero
-    // token overlap so a nonsense query reaches the empty state.
-    const items = relevanceQuery
-      ? filterRelevantSearchResults(response.data || [], relevanceQuery)
-      : response.data || [];
+    // Backend relevance is authoritative (WS-11): items are shown
+    // exactly as returned. A duplicate frontend token filter used
+    // to empty multilingual / category / synonym matches whose
+    // metadata did not literally contain the query token, and
+    // discarded hasMore for no-token queries the backend can
+    // still answer. No client-side relevance judgement here.
+    const items = Array.isArray(response.data) ? response.data : [];
     const {
       partial,
       providerWarnings,
       providersAttempted,
       providersFailed,
+      providersAttemptedList,
+      providersFailedList,
       allProvidersFailed,
     } = classifyPartialResponse(response);
-    // A typed query with no significant token ("wallpaper hd",
-    // "!!!") empties every page by construction: terminal
-    // no-matches, hasMore discarded, retry would not help.
-    const noTokenQuery = Boolean(
-      relevanceQuery && queryTokens(relevanceQuery).length === 0,
-    );
     // A partial empty response is not evidence that nothing
-    // matches: providers that could have answered did not. That
-    // holds even when the relevance guard emptied the page — the
-    // missing providers might have had the relevant items — so
-    // partial-empty / service-unavailable take precedence over the
-    // ordinary no-matches state. Partial with results stays
+    // matches: providers that could have answered did not, so
+    // partial-empty / service-unavailable take precedence over
+    // the ordinary no-matches state. Partial with results stays
     // usable, with a subtle warning.
-    const partialEmpty = partial && items.length === 0 && !noTokenQuery;
+    const partialEmpty = partial && items.length === 0;
     return {
       items,
-      // Preserve the backend's hasMore exactly: a page emptied by
-      // the relevance guard (or a partial page) may still have
-      // relevant items on the next page, and discarding hasMore
-      // stranded the feed at an ordinary empty state with no way
-      // to continue. count is the filtered, on-screen count.
+      // Preserve the backend's hasMore exactly, including on a
+      // partial-empty page: discarding it stranded the feed at an
+      // empty state with no Load More continuation.
       meta: {
         ...(response.meta || {}),
         count: items.length,
-        ...(noTokenQuery ? { hasMore: false } : {}),
       },
       partial,
       providerWarnings,
       providersAttempted,
       providersFailed,
+      providersAttemptedList,
+      providersFailedList,
       allProvidersFailed,
       serviceUnavailable: partialEmpty && allProvidersFailed,
       fetchFailed: partialEmpty,
@@ -349,7 +375,6 @@ export async function searchRemoteWallpapers({
     }),
     timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
     page,
-    relevanceQuery: query,
     // Same honesty rule as discover: no unfiltered mock samples
     // presented as tone/colour matches, and samples relabelled
     // provider='mock' are never shown as a provider's results.
@@ -421,6 +446,8 @@ export async function fetchPhotographerWallpapers({
       providerWarnings: classified.providerWarnings,
       providersAttempted: classified.providersAttempted,
       providersFailed: classified.providersFailed,
+      providersAttemptedList: classified.providersAttemptedList,
+      providersFailedList: classified.providersFailedList,
       allProvidersFailed: classified.allProvidersFailed,
       serviceUnavailable: partialEmpty && classified.allProvidersFailed,
       meta: { page: feed.page, pageSize: feed.pageSize, hasMore: feed.hasMore },

@@ -1,7 +1,7 @@
 import { NativeModules, Platform } from 'react-native';
 import {
   isPlainStoredObject,
-  readStoredJSON,
+  readStoredJSONResult,
   storage as defaultStorage,
   writeStoredJSON,
 } from './storage';
@@ -13,6 +13,11 @@ import {
 } from '../utils/vault';
 
 export const VAULT_MANIFEST_KEY = '@wallsync/vault_manifest_v1';
+// Last-known-good copy, written before every primary overwrite so
+// a corrupt/missing primary can be restored instead of silently
+// emptying the vault (quarantine alone only preserved the corrupt
+// bytes, it never recovered the manifest).
+export const VAULT_MANIFEST_BACKUP_KEY = `${VAULT_MANIFEST_KEY}.backup`;
 
 // Tiny pub/sub so AutomationPanel's payload context picks up manifest
 // changes made from the vault panel without a remount.
@@ -47,17 +52,57 @@ export function createVaultService({
     // Versioned envelope with legacy raw-JSON fallback; a corrupt
     // payload is quarantined before an empty manifest can be
     // saved back over it (see storage.js).
-    const stored = await readStoredJSON(
+    const primary = await readStoredJSONResult(
       storage,
       VAULT_MANIFEST_KEY,
       {},
       isPlainStoredObject,
     );
-    return normalizeVaultManifest(stored);
+    if (primary.status === 'ready') {
+      // A valid primary (including a deliberately cleared {})
+      // always wins over any stale backup — no resurrection.
+      return normalizeVaultManifest(primary.value);
+    }
+    // Primary corrupt ('recovered', already quarantined), missing
+    // ('empty') or unreadable ('failed'): restore from backup.
+    const backup = await readStoredJSONResult(
+      storage,
+      VAULT_MANIFEST_BACKUP_KEY,
+      null,
+      isPlainStoredObject,
+    );
+    if (backup.status !== 'ready') {
+      return {};
+    }
+    const restored = normalizeVaultManifest(backup.value);
+    try {
+      // Heal the primary (writeStoredJSON quarantines a corrupt
+      // primary first). If healing fails the restored manifest is
+      // still returned in memory; the next save retries the write.
+      await writeStoredJSON(
+        storage,
+        VAULT_MANIFEST_KEY,
+        restored,
+        isPlainStoredObject,
+      );
+    } catch {
+      // In-memory recovery stands.
+    }
+    return restored;
   }
 
   async function saveManifest(manifest) {
     const normalized = normalizeVaultManifest(manifest);
+    // Backup first: a crash/failure between the two writes leaves
+    // either the old primary or a newer backup, both valid, and
+    // loadManifest prefers a valid primary. Writing the backup
+    // also quarantines a corrupt backup before overwriting it.
+    await writeStoredJSON(
+      storage,
+      VAULT_MANIFEST_BACKUP_KEY,
+      normalized,
+      isPlainStoredObject,
+    );
     await writeStoredJSON(
       storage,
       VAULT_MANIFEST_KEY,
