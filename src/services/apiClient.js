@@ -29,6 +29,13 @@ export async function apiRequest(path, options = {}) {
       const error = new Error('API request failed');
       error.status = response.status;
       error.code = payload?.error?.code || 'API_ERROR';
+      // Structured recovery contract (e.g. cursor errors:
+      // {recoverable, restart, retryable, action}) travels with
+      // the error so classification can tell a same-cursor retry
+      // (503 store unavailable) from a restart (expired/invalid).
+      if (payload?.error?.details && typeof payload.error.details === 'object') {
+        error.details = payload.error.details;
+      }
       const retryAfter = Number(response.headers?.get?.('Retry-After'));
       if (Number.isFinite(retryAfter) && retryAfter > 0) {
         error.retryAfterSeconds = retryAfter;

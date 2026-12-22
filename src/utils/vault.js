@@ -29,6 +29,38 @@ export function normalizeVaultManifest(raw) {
   return out;
 }
 
+/**
+ * A native vault file/result is only a verified original when BOTH
+ * dimensions decode to positive values and it has bytes. Native
+ * bounds-decode reports 0 for an undecodable file; a single zero
+ * axis is just as invalid as two — accepting it used to overwrite
+ * a good manifest entry with width/height null and count the
+ * corrupt replacement as downloaded. Missing fields (undefined)
+ * are "unknown" for legacy listings; an explicit 0/negative/NaN
+ * is invalid.
+ */
+export function hasInvalidVaultDimensions(file) {
+  if (!file || typeof file !== 'object') return true;
+  const invalid = value =>
+    value !== undefined &&
+    value !== null &&
+    !(Number(value) > 0);
+  return invalid(file.width) || invalid(file.height) || invalid(file.bytes);
+}
+
+export function isVerifiedVaultDownload(result) {
+  return Boolean(
+    result &&
+      typeof result.path === 'string' &&
+      result.path &&
+      typeof result.fileUri === 'string' &&
+      result.fileUri.startsWith('file://') &&
+      Number(result.bytes) > 0 &&
+      Number(result.width) > 0 &&
+      Number(result.height) > 0,
+  );
+}
+
 export function vaultStats(manifest, favoriteIds = []) {
   const entries = Object.values(normalizeVaultManifest(manifest));
   const favSet = new Set(favoriteIds || []);
@@ -59,15 +91,23 @@ export function planVaultSync({
   manifest = {},
   nativeFiles = null,
   sourceUrlFor,
+  tombstones = {},
 } = {}) {
-  const current = normalizeVaultManifest(manifest);
+  const rawCurrent = normalizeVaultManifest(manifest);
+  // Tombstoned entries never count as already-offline: a favourite
+  // is re-downloaded fresh, a non-favourite is pruned (below).
+  const current = applyVaultTombstones(rawCurrent, tombstones);
   const presentPaths =
     nativeFiles == null
       ? null
       : new Set(
           (Array.isArray(nativeFiles) ? nativeFiles : [])
-            .map(f => f?.path)
-            .filter(Boolean),
+            // A file that is present but undecodable (explicit
+            // zero dimension/bytes) is not a usable vault copy:
+            // plan it as missing so it is re-downloaded instead
+            // of trusted as already-offline.
+            .filter(f => f?.path && !hasInvalidVaultDimensions(f))
+            .map(f => f.path),
         );
 
   const favorites = [];
@@ -97,7 +137,9 @@ export function planVaultSync({
     }
   }
 
-  const toPrune = Object.values(current).filter(entry => !seen.has(entry.id));
+  // Every non-favourite raw entry prunes, including tombstoned
+  // stale copies whose file may still be on disk (delete retry).
+  const toPrune = Object.values(rawCurrent).filter(entry => !seen.has(entry.id));
   return { toDownload, alreadyOffline, toPrune, missingIds };
 }
 
@@ -117,4 +159,60 @@ export function vaultOriginalUrl(wallpaper) {
   return typeof url === 'string' && /^(https?|file):\/\//i.test(url)
     ? url
     : null;
+}
+
+/**
+ * Deletion tombstones (WS24): { [wallpaperId]: { deletedAt, path } }.
+ * A tombstone is journaled before a vault file is deleted / the
+ * vault is cleared and kept afterwards, so a stale manifest (or a
+ * stale .backup restored after corruption) can never resurrect an
+ * entry the user already removed. An entry downloaded AFTER the
+ * tombstone was written is an intentional re-add and wins; an
+ * entry with no/older downloadedAt is the stale copy and loses.
+ */
+export const MAX_VAULT_TOMBSTONES = 1000;
+
+export function normalizeVaultTombstones(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = [];
+  for (const [id, tombstone] of Object.entries(raw)) {
+    if (!id) continue;
+    // Tolerate a bare timestamp string value.
+    const deletedAt =
+      typeof tombstone === 'string'
+        ? tombstone
+        : typeof tombstone?.deletedAt === 'string'
+          ? tombstone.deletedAt
+          : null;
+    if (!deletedAt || Number.isNaN(Date.parse(deletedAt))) continue;
+    entries.push([
+      id,
+      {
+        deletedAt,
+        path: typeof tombstone?.path === 'string' ? tombstone.path : null,
+      },
+    ]);
+  }
+  entries.sort((a, b) => Date.parse(b[1].deletedAt) - Date.parse(a[1].deletedAt));
+  return Object.fromEntries(entries.slice(0, MAX_VAULT_TOMBSTONES));
+}
+
+export function isVaultEntryTombstoned(entry, tombstones) {
+  const tombstone = normalizeVaultTombstones(tombstones)[entry?.id];
+  if (!tombstone) return false;
+  const downloadedAt = Date.parse(entry?.downloadedAt || '');
+  // Fresh download after the deletion = intentional re-add.
+  return !(downloadedAt > Date.parse(tombstone.deletedAt));
+}
+
+/** Manifest with tombstoned (deleted, not re-added) entries removed. */
+export function applyVaultTombstones(manifest, tombstones) {
+  const normalized = normalizeVaultManifest(manifest);
+  const journal = normalizeVaultTombstones(tombstones);
+  if (!Object.keys(journal).length) return normalized;
+  const out = {};
+  for (const [id, entry] of Object.entries(normalized)) {
+    if (!isVaultEntryTombstoned(entry, journal)) out[id] = entry;
+  }
+  return out;
 }

@@ -79,7 +79,9 @@ export function PhotographerScreen({ route, navigation }) {
   const feed = usePaginatedFeed({
     initialLoading: true,
     pageFor: (result, targetPage) => result.page || targetPage,
-    resolveHasMoreFor: result => Boolean(result.hasMore),
+    // No resolveHasMoreFor override: the hook's cursor continuation
+    // decides hasMore exactly like Discover, so a short/empty
+    // budget page with a cursor (hasMore left false) continues.
     onStart: ({ replace }) => {
       if (replace) {
         setError(null);
@@ -87,29 +89,91 @@ export function PhotographerScreen({ route, navigation }) {
         setLoadMoreError(null);
       }
     },
-    onResult: (result, { replace }) => {
+    onResult: (result, { replace, continuableEmptyAppend, completeFailure }) => {
       if (result.photographer) {
         setPhotographer(result.photographer);
+      }
+      if (continuableEmptyAppend) {
+        // Empty budget/deadline append with a cursor: hook advances
+        // page+cursor; not an error, grid stays. Partial is sticky
+        // across appends, exactly like the hook's flags.
+        setPartial(prev => prev || Boolean(result.partial));
+        setError(null);
+        setLoadMoreError(null);
+        return true;
       }
       if (result.fetchFailed) {
         if (replace) {
           feed.clear();
+          // Preserve backend hasMore/page through the clear so a
+          // partial-empty creator page can offer Load More
+          // alongside Retry instead of stranding at page 1. A live
+          // cursor counts even when hasMore was left false.
+          feed.setPage(result.page || 1);
+          // Complete failure is not progress: no Load More past a
+          // page nobody answered, Retry only. Partial-empty (some
+          // providers answered) keeps its continuation.
+          feed.setHasMore(
+            !result.cursorError?.restartRequired &&
+              !completeFailure &&
+              Boolean(result.hasMore || result.cursor),
+          );
+          feed.setCached(Boolean(result.cached || result.cachePartial));
+          feed.setCachePartial(Boolean(result.cachePartial));
+          feed.setServiceUnavailable(Boolean(result.serviceUnavailable));
+          feed.setAllProvidersFailed(Boolean(result.allProvidersFailed));
+          setPartial(Boolean(result.partial || result.cachePartial));
           setError(result.warning || 'Could not load this creator.');
         } else {
+          // Failed append: loaded grid and its partial flag stay
+          // exactly as they were. The hook clears a dead
+          // (expired/invalid) cursor so the footer offers
+          // refresh/restart, and preserves cursor + hasMore on
+          // store-unavailable so the footer retries the same
+          // continuation.
           setLoadMoreError(
             result.warning || 'Could not load more wallpapers.',
           );
         }
         return false;
       }
-      setPartial(Boolean(result.partial));
+      setPartial(prev =>
+        replace
+          ? Boolean(result.partial || result.cachePartial)
+          : prev || Boolean(result.partial || result.cachePartial),
+      );
+      // A successful Load More after a partial-empty first page
+      // clears the stale error card.
+      setError(null);
+      setLoadMoreError(null);
       return true;
     },
   });
-  const { items, page, hasMore, loading, loadingMore } = feed;
+  const {
+    items,
+    page,
+    hasMore,
+    loading,
+    loadingMore,
+    cursor,
+    stopReason,
+    cursorError,
+    cachePartial,
+    serviceUnavailable,
+    allProvidersFailed,
+  } = feed;
+  const footerError = loadMoreError || feed.loadMoreError;
+  const canLoadMore =
+    !cursorError?.restartRequired &&
+    !(items.length === 0 && (serviceUnavailable || allProvidersFailed)) &&
+    stopReason !== 'exhausted' &&
+    stopReason !== 'cursor-too-large' &&
+    stopReason !== 'cursor-expired' &&
+    (hasMore || Boolean(cursor)) &&
+    page < FEED_MAX_PAGE;
 
   const loadPage = useCallback(
-    async (targetPage, replace) => {
+    async (targetPage, replace, refresh = false) => {
       if (!provider || !photographerId) {
         feed.setLoading(false);
         setError('This creator profile is unavailable.');
@@ -125,13 +189,15 @@ export function PhotographerScreen({ route, navigation }) {
       await feed.loadPage({
         targetPage,
         replace,
-        fetchPage: () =>
+        fetchPage: (_page, { cursor: requestCursor } = {}) =>
           fetchPhotographerWallpapers({
             provider,
             id: photographerId,
             page: targetPage,
             pageSize: FEED_PAGE_SIZE,
             photographer: seed,
+            cursor: requestCursor,
+            refresh: refresh && replace,
           }),
       });
     },
@@ -146,7 +212,7 @@ export function PhotographerScreen({ route, navigation }) {
   }, [loadPage]);
 
   const handleEndReached = () => {
-    if (loading || loadingMore || loadMoreError || !hasMore || page >= FEED_MAX_PAGE) {
+    if (loading || loadingMore || footerError || !canLoadMore) {
       return;
     }
     loadPage(page + 1, false);
@@ -172,7 +238,7 @@ export function PhotographerScreen({ route, navigation }) {
     });
   };
 
-  const renderStateCard = ({ icon, title, body, actionTitle, onAction }) => (
+  const renderStateCard = ({ icon, title, body, actionTitle, onAction, secondaryActionTitle, onSecondaryAction }) => (
     <GlassCard variant="glass" padding="xl" style={{ marginTop: theme.spacing.sm }}>
       <View style={styles.emptyContent}>
         <View
@@ -204,6 +270,15 @@ export function PhotographerScreen({ route, navigation }) {
             size="sm"
             onPress={onAction}
             style={{ marginTop: theme.spacing.md }}
+          />
+        )}
+        {secondaryActionTitle && (
+          <AppButton
+            title={secondaryActionTitle}
+            variant="glass"
+            size="sm"
+            onPress={onSecondaryAction}
+            style={{ marginTop: theme.spacing.sm }}
           />
         )}
       </View>
@@ -286,13 +361,42 @@ export function PhotographerScreen({ route, navigation }) {
         </AppText>
       )}
       {partial && !loading && items.length > 0 && (
-        <AppText
-          variant="caption"
-          color="warning"
-          style={{ marginBottom: theme.spacing.sm }}
-        >
-          Some results may be missing right now.
-        </AppText>
+        <View style={{ marginBottom: theme.spacing.sm }}>
+          <AppText variant="caption" color="warning">
+            {cachePartial
+              ? 'Showing cached partial results — some results may be missing right now.'
+              : 'Some results may be missing right now.'}
+          </AppText>
+          <AppButton
+            title="Retry for complete results"
+            variant="glass"
+            size="sm"
+            onPress={() => loadPage(1, true, true)}
+            style={{ marginTop: theme.spacing.xs, alignSelf: 'flex-start' }}
+          />
+        </View>
+      )}
+      {cursorError && !loading && items.length > 0 && (
+        <View style={{ marginBottom: theme.spacing.sm }}>
+          <AppText variant="caption" color="warning">
+            {cursorError.message}
+          </AppText>
+          <AppButton
+            title={
+              cursorError.restartRequired
+                ? 'Refresh creator feed'
+                : 'Retry loading more'
+            }
+            variant="glass"
+            size="sm"
+            onPress={() =>
+              cursorError.restartRequired
+                ? loadPage(1, true, true)
+                : loadPage(page + 1, false)
+            }
+            style={{ marginTop: theme.spacing.xs, alignSelf: 'flex-start' }}
+          />
+        </View>
       )}
       {loading && (
         <View
@@ -315,7 +419,10 @@ export function PhotographerScreen({ route, navigation }) {
         title: 'Could not load this creator',
         body: error,
         actionTitle: 'Retry',
-        onAction: () => loadPage(1, true),
+        onAction: () => loadPage(1, true, true),
+        secondaryActionTitle:
+          canLoadMore && !footerError ? 'Load more results' : undefined,
+        onSecondaryAction: () => loadPage(page + 1, false),
       });
     }
     if (isUnsupported) {
@@ -335,7 +442,10 @@ export function PhotographerScreen({ route, navigation }) {
           ? `No ${providerName} results match this creator right now.`
           : `This creator has no wallpapers WallSync can show on ${providerName} right now.`,
       actionTitle: 'Retry',
-      onAction: () => loadPage(1, true),
+      onAction: () => loadPage(1, true, true),
+      secondaryActionTitle:
+        canLoadMore && !footerError ? 'Load more results' : undefined,
+      onSecondaryAction: () => loadPage(page + 1, false),
     });
   };
 
@@ -347,18 +457,38 @@ export function PhotographerScreen({ route, navigation }) {
         </View>
       );
     }
-    if (loadMoreError) {
+    if (footerError) {
       return (
         <View style={styles.footerLoader}>
           <AppText variant="caption" color="warning" align="center">
-            {loadMoreError}
+            {footerError}
           </AppText>
           <AppButton
-            title="Retry loading more"
+            title={
+              cursorError?.restartRequired
+                ? 'Refresh creator feed'
+                : 'Retry loading more'
+            }
+            variant="glass"
+            size="sm"
+            onPress={() =>
+              cursorError?.restartRequired
+                ? loadPage(1, true, true)
+                : loadPage(page + 1, false)
+            }
+            style={{ marginTop: theme.spacing.sm }}
+          />
+        </View>
+      );
+    }
+    if (canLoadMore && items.length > 0) {
+      return (
+        <View style={styles.footerLoader}>
+          <AppButton
+            title="Load more results"
             variant="glass"
             size="sm"
             onPress={() => loadPage(page + 1, false)}
-            style={{ marginTop: theme.spacing.sm }}
           />
         </View>
       );

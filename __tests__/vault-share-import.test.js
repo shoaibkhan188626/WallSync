@@ -117,7 +117,7 @@ test('vault service sync: per-item failure does not abort batch, prune runs', as
     nativeModule: {
       downloadToVault: async (id, url) => {
         if (id === 'bad') throw new Error('HTTP 404');
-        return { path: `/data/vault/${id}.jpg`, fileUri: `file:///data/vault/${id}.jpg`, bytes: 10 };
+        return { path: `/data/vault/${id}.jpg`, fileUri: `file:///data/vault/${id}.jpg`, bytes: 10, width: 1080, height: 1920 };
       },
       listVault: async () => [{ path: '/data/vault/gone.jpg', bytes: 5 }],
       deleteVaultEntry: async path => deleted.push(path),

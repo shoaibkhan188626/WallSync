@@ -206,8 +206,8 @@ class WallpaperRotationWorker(
     // Failure cooldown: candidates that failed repeatedly are
     // skipped for a window so one broken wallpaper cannot stall
     // rotation; if every candidate is cooling down, all are used.
-    val failures = readFailures(prefs)
     val nowMs = System.currentTimeMillis()
+    val failures = readFailures(prefs, nowMs)
     val cooling = failures.filterValues {
       it.second >= FAILURE_COOLDOWN_COUNT &&
         nowMs - it.first < FAILURE_COOLDOWN_MS
@@ -246,7 +246,7 @@ class WallpaperRotationWorker(
           applicationContext, pick.url, target,
           WallpaperEngine.Crop(), WallpaperEngine.Edits()
         )
-        clearFailure(prefs, failures, pick.url)
+        clearFailure(prefs, failures, pick.url, nowMs)
         val applied = candidateItems.firstOrNull { it.url == pick.url }
         AutomationStore.recordResult(
           applicationContext, candidates.indexOf(pick.url), pick.url,
@@ -281,8 +281,43 @@ class WallpaperRotationWorker(
     return Result.failure()
   }
 
+  /**
+   * Failure records are capped so the SharedPreferences blob can
+   * never grow without bound as candidates churn: entries older
+   * than 7 days are dropped (the cooldown window is 6 hours, so
+   * anything older carries no signal), at most the 200 newest
+   * records are kept, and malformed entries (non-positive
+   * timestamp/count, or a timestamp implausibly far in the
+   * future after a clock change) are discarded. Applied on read
+   * and on every write, so a store written by an older build is
+   * trimmed on the next rotation run.
+   */
+  private fun pruneFailures(
+    failures: Map<String, Pair<Long, Int>>,
+    nowMs: Long
+  ): MutableMap<String, Pair<Long, Int>> {
+    val cutoff = nowMs - FAILURE_RETENTION_MS
+    val kept = failures.entries
+      .filter { (_, value) ->
+        value.first > cutoff &&
+          value.first <= nowMs + FAILURE_COOLDOWN_MS &&
+          value.second > 0
+      }
+      .sortedWith(
+        compareByDescending<Map.Entry<String, Pair<Long, Int>>> { it.value.first }
+          .thenByDescending { it.value.second }
+      )
+      .take(MAX_FAILURE_RECORDS)
+    val out = mutableMapOf<String, Pair<Long, Int>>()
+    for ((url, value) in kept) {
+      out[url] = value
+    }
+    return out
+  }
+
   private fun readFailures(
-    prefs: android.content.SharedPreferences
+    prefs: android.content.SharedPreferences,
+    nowMs: Long
   ): MutableMap<String, Pair<Long, Int>> {
     val out = mutableMapOf<String, Pair<Long, Int>>()
     try {
@@ -293,16 +328,24 @@ class WallpaperRotationWorker(
         out[key] = entry.optLong("at") to entry.optInt("count")
       }
     } catch (_: Exception) {
+      return out
     }
-    return out
+    val pruned = pruneFailures(out, nowMs)
+    if (pruned.size != out.size) {
+      // Persist the trim now; otherwise stale records would
+      // linger until the next failure/success write.
+      writeFailures(prefs, pruned, nowMs)
+    }
+    return pruned
   }
 
   private fun writeFailures(
     prefs: android.content.SharedPreferences,
-    failures: Map<String, Pair<Long, Int>>
+    failures: Map<String, Pair<Long, Int>>,
+    nowMs: Long
   ) {
     val obj = JSONObject()
-    for ((url, value) in failures) {
+    for ((url, value) in pruneFailures(failures, nowMs)) {
       obj.put(url, JSONObject().put("at", value.first).put("count", value.second))
     }
     prefs.edit().putString(AutomationStore.KEY_FAILURES, obj.toString()).apply()
@@ -316,15 +359,19 @@ class WallpaperRotationWorker(
   ) {
     val previous = failures[url]
     failures[url] = nowMs to ((previous?.second ?: 0) + 1)
-    writeFailures(prefs, failures)
+    val pruned = pruneFailures(failures, nowMs)
+    failures.clear()
+    failures.putAll(pruned)
+    writeFailures(prefs, failures, nowMs)
   }
 
   private fun clearFailure(
     prefs: android.content.SharedPreferences,
     failures: MutableMap<String, Pair<Long, Int>>,
-    url: String
+    url: String,
+    nowMs: Long
   ) {
-    if (failures.remove(url) != null) writeFailures(prefs, failures)
+    if (failures.remove(url) != null) writeFailures(prefs, failures, nowMs)
   }
 
   /**
@@ -492,6 +539,9 @@ class WallpaperRotationWorker(
     private const val MAX_CANDIDATE_ATTEMPTS = 5
     private const val FAILURE_COOLDOWN_COUNT = 2
     private const val FAILURE_COOLDOWN_MS = 6L * 60 * 60 * 1000
+    // Failure-record retention cap: 7 days / 200 records.
+    private const val FAILURE_RETENTION_MS = 7L * 24 * 60 * 60 * 1000
+    private const val MAX_FAILURE_RECORDS = 200
     private const val MAX_RESPONSE_BYTES = 1024 * 1024
   }
 }

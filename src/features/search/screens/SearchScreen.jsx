@@ -3,6 +3,7 @@ import {
   View,
   ScrollView,
   Pressable,
+  RefreshControl,
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
@@ -65,11 +66,18 @@ export function SearchScreen({ navigation }) {
     warning,
     partial,
     serviceUnavailable,
+    allProvidersFailed,
     loadMoreError,
+    cursor,
+    stopReason,
+    cursorError,
+    cached,
+    cachePartial,
   } = feed;
   const { loadPage: feedLoadPage, clear: feedClear } = feed;
   const listRef = useRef(null);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -87,7 +95,7 @@ export function SearchScreen({ navigation }) {
     Boolean(selectedColor);
 
   const runSearch = useCallback(
-    async ({ targetPage = 1, replace = true } = {}) => {
+    async ({ targetPage = 1, replace = true, refresh = false } = {}) => {
       if (!hasActiveFilter) {
         feedClear();
         return;
@@ -95,7 +103,10 @@ export function SearchScreen({ navigation }) {
       await feedLoadPage({
         targetPage,
         replace,
-        fetchPage: () =>
+        // Hook supplies the stored continuation cursor on
+        // appends and null on replace, so query/filter changes
+        // reset pagination instead of replaying a stale cursor.
+        fetchPage: (_page, { cursor: requestCursor } = {}) =>
           searchRemoteWallpapers({
             query: debouncedQuery,
             category: selectedCategory,
@@ -104,6 +115,11 @@ export function SearchScreen({ navigation }) {
             color: selectedColor,
             page: targetPage,
             pageSize: FEED_PAGE_SIZE,
+            cursor: requestCursor,
+            // Refresh signal (cache bypass) on replace only —
+            // pull-to-refresh / retry-for-complete. Appends and
+            // query/filter changes never send it.
+            refresh: refresh && replace,
           }),
       });
     },
@@ -122,6 +138,18 @@ export function SearchScreen({ navigation }) {
   useEffect(() => {
     runSearch({ targetPage: 1, replace: true });
   }, [runSearch]);
+
+  // Pull-to-refresh: same selection, page 1 replace, refresh
+  // signal so the cached page is bypassed for fresh results.
+  const handleRefresh = useCallback(async () => {
+    if (!hasActiveFilter) return;
+    setRefreshing(true);
+    try {
+      await runSearch({ targetPage: 1, replace: true, refresh: true });
+    } finally {
+      setRefreshing(false);
+    }
+  }, [hasActiveFilter, runSearch]);
 
   const handleEndReached = () => {
     if (loading || loadingMore || loadMoreError || !hasMore || page >= FEED_MAX_PAGE) {
@@ -232,6 +260,27 @@ export function SearchScreen({ navigation }) {
               {warning || 'Offline sample catalog — live catalog unavailable.'}
             </AppText>
           </View>
+          {(cachePartial || partial || cursorError) && (
+            <AppButton
+              title={
+                cursorError?.restartRequired
+                  ? 'Refresh search'
+                  : cursorError && results.length > 0
+                  ? 'Retry loading more'
+                  : 'Retry for complete results'
+              }
+              variant="glass"
+              size="sm"
+              onPress={() =>
+                cursorError &&
+                !cursorError.restartRequired &&
+                results.length > 0
+                  ? runSearch({ targetPage: page + 1, replace: false })
+                  : runSearch({ targetPage: 1, replace: true, refresh: true })
+              }
+              style={{ marginTop: theme.spacing.sm, alignSelf: 'flex-start' }}
+            />
+          )}
         </GlassCard>
       )}
 
@@ -254,6 +303,21 @@ export function SearchScreen({ navigation }) {
     if (loading) {
       return null;
     }
+    const emptyState = resolveEmptyFeedState({
+      fetchFailed,
+      hasFilter: true,
+      partial,
+      serviceUnavailable,
+      allProvidersFailed,
+      hasMore,
+      page,
+      maxPage: FEED_MAX_PAGE,
+      stopReason,
+      cursor,
+      cursorError,
+      cached,
+      cachePartial,
+    });
 
     return (
       <GlassCard
@@ -278,9 +342,7 @@ export function SearchScreen({ navigation }) {
           <AppText variant="subheading" align="center">
             {!hasActiveFilter
               ? 'Search across verified photography APIs'
-              : fetchFailed
-                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).title
-                : 'No matching wallpapers found'}
+              : emptyState.title}
           </AppText>
 
           <AppText
@@ -290,16 +352,31 @@ export function SearchScreen({ navigation }) {
           >
             {!hasActiveFilter
               ? 'Filter by category, source, tone or colour, or enter a subject above.'
-              : fetchFailed
-                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).body
-                : 'Try clearing filters or broadening your search term.'}
+              : emptyState.body}
           </AppText>
-          {hasActiveFilter && fetchFailed && (
+          {hasActiveFilter && (fetchFailed || cursorError || cachePartial) && (
             <AppButton
               title="Retry"
               variant="glass"
               size="sm"
-              onPress={() => runSearch({ targetPage: 1, replace: true })}
+              onPress={() =>
+                runSearch({ targetPage: 1, replace: true, refresh: true })
+              }
+              style={{ marginTop: theme.spacing.md }}
+            />
+          )}
+          {hasActiveFilter && emptyState.showLoadMore && !loadMoreError && (
+            // Empty page (including partial-empty) but the backend
+            // says more pages exist (hasMore preserved): offer the
+            // continuation explicitly alongside Retry — an empty
+            // list may never fire onEndReached. Suppressed while a
+            // load-more error is showing, whose footer retry
+            // already re-requests the same failed page.
+            <AppButton
+              title="Load more results"
+              variant="glass"
+              size="sm"
+              onPress={() => runSearch({ targetPage: page + 1, replace: false })}
               style={{ marginTop: theme.spacing.md }}
             />
           )}
@@ -323,11 +400,31 @@ export function SearchScreen({ navigation }) {
             {loadMoreError}
           </AppText>
           <AppButton
-            title="Retry loading more"
+            title={
+              cursorError?.restartRequired
+                ? 'Refresh search'
+                : 'Retry loading more'
+            }
             variant="glass"
             size="sm"
-            onPress={() => runSearch({ targetPage: page + 1, replace: false })}
+            onPress={() =>
+              cursorError?.restartRequired
+                ? runSearch({ targetPage: 1, replace: true, refresh: true })
+                : runSearch({ targetPage: page + 1, replace: false })
+            }
             style={{ marginTop: theme.spacing.sm }}
+          />
+        </View>
+      );
+    }
+    if (hasMore && results.length > 0 && page < FEED_MAX_PAGE) {
+      return (
+        <View style={styles.footerLoader}>
+          <AppButton
+            title="Load more results"
+            variant="glass"
+            size="sm"
+            onPress={handleEndReached}
           />
         </View>
       );
@@ -344,6 +441,16 @@ export function SearchScreen({ navigation }) {
         scrollEventThrottle={16}
         onEndReached={handleEndReached}
         onEndReachedThreshold={0.45}
+        refreshControl={
+          hasActiveFilter ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={theme.colors.primary}
+              colors={[theme.colors.primary]}
+            />
+          ) : undefined
+        }
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={renderEmpty()}
         ListFooterComponent={renderFooter()}

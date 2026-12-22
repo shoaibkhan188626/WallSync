@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { View, Alert, StyleSheet } from 'react-native';
 import { CloudDownload, HardDrive, Trash2 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
@@ -29,9 +35,22 @@ export function VaultPanel() {
     isReady,
   } = useFavorites();
   const [manifest, setManifest] = useState({});
+  // Load state is explicit: an unreadable vault (transient
+  // storage failure) is 'unavailable' with a retry, never an
+  // empty vault — showing "0 of N available offline" would claim
+  // downloads are gone when they were simply not read.
+  const [loadStatus, setLoadStatus] = useState('loading');
+  const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [message, setMessage] = useState('');
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const favoriteWallpapers = useMemo(
     () => favoriteIds.map(id => getSavedWallpaperById(id)).filter(Boolean),
@@ -39,17 +58,30 @@ export function VaultPanel() {
   );
   const stats = vaultStats(manifest, favoriteIds);
 
-  useEffect(() => {
-    let cancelled = false;
-    loadVaultManifest()
-      .then(loaded => {
-        if (!cancelled) setManifest(loaded);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+  const loadVault = useCallback(async () => {
+    setLoadStatus('loading');
+    setLoadError('');
+    try {
+      const loaded = await loadVaultManifest();
+      if (!mountedRef.current) return;
+      setManifest(loaded);
+      setLoadStatus('ready');
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setLoadStatus('unavailable');
+      setLoadError(
+        error?.message ||
+          'WallSync could not read the offline vault on this device.',
+      );
+    }
   }, []);
+
+  useEffect(() => {
+    loadVault();
+  }, [loadVault]);
+
+  const vaultUnavailable = loadStatus === 'unavailable';
+  const vaultLoading = loadStatus === 'loading';
 
   const resyncAutomation = useCallback(
     async nextManifest => {
@@ -78,18 +110,34 @@ export function VaultPanel() {
         onProgress: setProgress,
       });
       setManifest(result.manifest);
+      setLoadStatus('ready');
+      setLoadError('');
       await resyncAutomation(result.manifest);
+      // Complete failure is not progress: a sync where every
+      // download failed (or prunes failed) must not read as
+      // "Already up to date".
       const parts = [
         result.downloaded > 0
           ? `Downloaded ${result.downloaded}`
-          : 'Already up to date',
+          : result.failed.length > 0
+            ? 'Nothing downloaded'
+            : 'Already up to date',
       ];
       if (result.pruned > 0) parts.push(`removed ${result.pruned} stale`);
       if (result.failed.length > 0) {
         parts.push(`${result.failed.length} failed — check connection and retry`);
       }
+      if (result.pruneFailed > 0) {
+        parts.push(
+          `${result.pruneFailed} stale could not be removed — tap update to retry`,
+        );
+      }
       setMessage(`${parts.join(' · ')}.`);
     } catch (error) {
+      if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
+        setLoadStatus('unavailable');
+        setLoadError(error.message);
+      }
       setMessage(error?.message || 'Vault sync failed.');
     } finally {
       setBusy(false);
@@ -111,9 +159,22 @@ export function VaultPanel() {
             try {
               const cleared = await clearVault();
               setManifest(cleared);
+              setLoadStatus('ready');
+              setLoadError('');
               await resyncAutomation(cleared);
               setMessage('Vault cleared. Rotation will use remote URLs again.');
             } catch (error) {
+              if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
+                setLoadStatus('unavailable');
+                setLoadError(error.message);
+              }
+              if (error?.code === 'VAULT_CLEAR_PARTIAL' && error.manifest) {
+                // Partial clear: remaining entries stay in the
+                // manifest (stats + Clear button stay accurate) and
+                // Clear retries just the rest.
+                setManifest(error.manifest);
+                await resyncAutomation(error.manifest);
+              }
               setMessage(error?.message || 'Could not clear the vault.');
             } finally {
               setBusy(false);
@@ -130,11 +191,18 @@ export function VaultPanel() {
         <HardDrive size={18} color={theme.colors.primary} />
         <View style={[styles.flex, { marginLeft: theme.spacing.sm }]}>
           <AppText variant="bodyMedium" weight="semibold">
-            {stats.offlineFavorites} of {stats.totalFavorites} favourites
-            available offline
+            {vaultUnavailable
+              ? 'Offline vault unavailable'
+              : vaultLoading
+              ? 'Checking offline vault…'
+              : `${stats.offlineFavorites} of ${stats.totalFavorites} favourites available offline`}
           </AppText>
           <AppText variant="caption" color="textSecondary" style={styles.subtitle}>
-            {stats.count > 0
+            {vaultUnavailable
+              ? `${loadError} Your favourites and any downloaded copies are unchanged — retry to check again.`
+              : vaultLoading
+              ? 'Reading downloaded favourites on this device.'
+              : stats.count > 0
               ? `${formatBytes(stats.totalBytes)} in app-private storage. Rotation prefers these copies, so it works in airplane mode.`
               : 'Download favourite originals to this device so rotation works with no network.'}
           </AppText>
@@ -143,6 +211,16 @@ export function VaultPanel() {
 
       <Divider spacing="md" />
 
+      {vaultUnavailable && (
+        <AppButton
+          title="Retry loading offline vault"
+          variant="glass"
+          disabled={busy}
+          onPress={loadVault}
+          accessibilityLabel="Retry loading offline vault"
+          style={{ marginBottom: theme.spacing.sm }}
+        />
+      )}
       <AppButton
         title={
           busy && progress
@@ -153,12 +231,18 @@ export function VaultPanel() {
         }
         variant="glass"
         loading={busy}
-        disabled={!isReady || favoriteWallpapers.length === 0}
+        disabled={
+          busy ||
+          vaultUnavailable ||
+          vaultLoading ||
+          !isReady ||
+          favoriteWallpapers.length === 0
+        }
         leftIcon={<CloudDownload size={16} color={theme.colors.text} />}
         onPress={handleSync}
         accessibilityLabel="Download favourites for offline use"
       />
-      {stats.count > 0 && (
+      {loadStatus === 'ready' && stats.count > 0 && (
         <AppButton
           title="Clear vault"
           variant="ghost"

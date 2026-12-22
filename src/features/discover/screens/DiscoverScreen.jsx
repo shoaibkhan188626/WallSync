@@ -84,7 +84,13 @@ export function DiscoverScreen({ navigation }) {
     warning,
     partial,
     serviceUnavailable,
+    allProvidersFailed,
     loadMoreError,
+    cursor,
+    stopReason,
+    cursorError,
+    cached,
+    cachePartial,
   } = feed;
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [switchingFeed, setSwitchingFeed] = useState(false);
@@ -130,12 +136,16 @@ export function DiscoverScreen({ navigation }) {
       targetProvider,
       targetPage,
       replace = false,
+      refresh = false,
     }) => {
       await feed.loadPage({
         targetPage,
         replace,
         manageLoading: false,
-        fetchPage: () =>
+        // Cursor is the hook's stored continuation for appends
+        // and null on replace (category/filter/refresh/retry),
+        // so a stale cursor never crosses selections.
+        fetchPage: (_page, { cursor: requestCursor } = {}) =>
           fetchDiscoverWallpapers({
             category: targetCategory,
             tone: targetTone,
@@ -144,6 +154,11 @@ export function DiscoverScreen({ navigation }) {
             page: targetPage,
             pageSize: FEED_PAGE_SIZE,
             seed: feedSeedRef.current,
+            cursor: requestCursor,
+            // Refresh signal (cache bypass) on replace only —
+            // pull-to-refresh / retry-for-complete. Appends and
+            // selection switches never send it.
+            refresh: refresh && replace,
           }),
         // Drop stale responses: category or filters moved on mid-flight.
         isStale: () =>
@@ -222,11 +237,14 @@ export function DiscoverScreen({ navigation }) {
       targetProvider: selectedProvider,
       targetPage: 1,
       replace: true,
+      refresh: true,
     });
     setRefreshing(false);
   }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
 
-  // Retry after a failed fetch: same selection, same seed, page 1.
+  // Retry after a failed / partial fetch: same selection, same
+  // seed, page 1, with the refresh signal so retry-for-complete
+  // bypasses the cached partial page instead of re-serving it.
   const handleRetry = useCallback(async () => {
     setSwitchingFeed(true);
     await loadFeed({
@@ -236,9 +254,34 @@ export function DiscoverScreen({ navigation }) {
       targetProvider: selectedProvider,
       targetPage: 1,
       replace: true,
+      refresh: true,
     });
     setSwitchingFeed(false);
   }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
+
+  // Retry a failed append (incl. cursor-store unavailable, where
+  // the hook preserved cursor + hasMore): same page + cursor, no
+  // refresh signal — this is a continuation, not a restart.
+  const handleRetryAppend = useCallback(async () => {
+    setLoadingMore(true);
+    await loadFeed({
+      targetCategory: selectedCategory,
+      targetTone: selectedTone,
+      targetColor: selectedColor,
+      targetProvider: selectedProvider,
+      targetPage: page + 1,
+      replace: false,
+    });
+    setLoadingMore(false);
+  }, [
+    selectedCategory,
+    selectedTone,
+    selectedColor,
+    selectedProvider,
+    page,
+    loadFeed,
+    setLoadingMore,
+  ]);
 
   const handleEndReached = useCallback(async () => {
     if (
@@ -295,6 +338,15 @@ export function DiscoverScreen({ navigation }) {
     hasFilter,
     partial,
     serviceUnavailable,
+    allProvidersFailed,
+    hasMore,
+    page,
+    maxPage: FEED_MAX_PAGE,
+    stopReason,
+    cursor,
+    cursorError,
+    cached,
+    cachePartial,
   });
 
   const { openWallpaperActions, actionSheetProps } =
@@ -368,6 +420,27 @@ export function DiscoverScreen({ navigation }) {
               {warning || 'Offline sample catalog — live catalog unavailable.'}
             </AppText>
           </View>
+          {(cachePartial || partial || cursorError) && (
+            <AppButton
+              title={
+                cursorError?.restartRequired
+                  ? 'Refresh feed'
+                  : cursorError && wallpapers.length > 0
+                  ? 'Retry loading more'
+                  : 'Retry for complete results'
+              }
+              variant="glass"
+              size="sm"
+              onPress={
+                cursorError &&
+                !cursorError.restartRequired &&
+                wallpapers.length > 0
+                  ? handleRetryAppend
+                  : handleRetry
+              }
+              style={{ marginTop: theme.spacing.sm, alignSelf: 'flex-start' }}
+            />
+          )}
         </GlassCard>
       )}
 
@@ -425,22 +498,29 @@ export function DiscoverScreen({ navigation }) {
             {loadMoreError}
           </AppText>
           <AppButton
-            title="Retry loading more"
+            title={
+              cursorError?.restartRequired
+                ? 'Refresh feed'
+                : 'Retry loading more'
+            }
             variant="glass"
             size="sm"
-            onPress={async () => {
-              setLoadingMore(true);
-              await loadFeed({
-                targetCategory: selectedCategory,
-                targetTone: selectedTone,
-                targetColor: selectedColor,
-                targetProvider: selectedProvider,
-                targetPage: page + 1,
-                replace: false,
-              });
-              setLoadingMore(false);
-            }}
+            onPress={
+              cursorError?.restartRequired ? handleRetry : handleRetryAppend
+            }
             style={{ marginTop: theme.spacing.sm }}
+          />
+        </View>
+      );
+    }
+    if (hasMore && wallpapers.length > 0 && page < FEED_MAX_PAGE) {
+      return (
+        <View style={styles.footerLoader}>
+          <AppButton
+            title="Load more results"
+            variant="glass"
+            size="sm"
+            onPress={handleEndReached}
           />
         </View>
       );
@@ -487,6 +567,18 @@ export function DiscoverScreen({ navigation }) {
                   size="sm"
                   onPress={handleRetry}
                   style={[styles.retryButton, { marginTop: theme.spacing.md }]}
+                />
+              )}
+              {emptyState.showLoadMore && !loadMoreError && (
+                // Partial-empty / empty page with backend hasMore:
+                // Load More alongside Retry (same filtered
+                // selection + seed via handleEndReached).
+                <AppButton
+                  title="Load more results"
+                  variant="glass"
+                  size="sm"
+                  onPress={handleEndReached}
+                  style={[styles.retryButton, { marginTop: theme.spacing.sm }]}
                 />
               )}
             </GlassCard>

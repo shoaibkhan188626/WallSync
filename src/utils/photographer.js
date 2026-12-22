@@ -12,6 +12,13 @@
 //   'api'         the provider API lists this creator's own work
 //   'search'      no creator endpoint; results are a name search
 //   'unsupported' no in-app listing; external profile only (if any)
+import {
+  cursorErrorForStopReason,
+  extractCursorResult,
+  extractStopReason,
+  isRetryableStopReason,
+  isTerminalStopReason,
+} from './pagination';
 
 export const PHOTOGRAPHER_SUPPORT = {
   API: 'api',
@@ -52,7 +59,8 @@ export function normalizePhotographerInfo(raw, fallback = {}) {
   const support = cleanString(raw.support)?.toLowerCase();
   return {
     id,
-    name: cleanString(raw.name) || cleanString(fallback.name) || 'Unknown creator',
+    name:
+      cleanString(raw.name) || cleanString(fallback.name) || 'Unknown creator',
     profileUrl: httpUrl(raw.profileUrl),
     avatarUrl: httpUrl(raw.avatarUrl),
     support: SUPPORT_VALUES.has(support) ? support : null,
@@ -126,19 +134,56 @@ export function normalizePhotographerResponse(payload, requested = {}) {
     data && !Array.isArray(data) && typeof data === 'object'
       ? data
       : payload && typeof payload === 'object'
-        ? payload
-        : {};
+      ? payload
+      : {};
   const items = Array.isArray(data)
     ? data
     : Array.isArray(feed.items)
-      ? feed.items
-      : [];
+    ? feed.items
+    : [];
   const page = Number(feed.page ?? meta.page ?? requested.page) || 1;
   const pageSize =
     Number(feed.pageSize ?? meta.pageSize ?? requested.pageSize) ||
     items.length ||
     20;
   const hasMoreRaw = feed.hasMore ?? meta.hasMore;
+  const stopReason = extractStopReason(payload);
+  const extracted = extractCursorResult(payload);
+  const cursor = isTerminalStopReason(stopReason) ? null : extracted.cursor;
+  const cursorError =
+    cursorErrorForStopReason(stopReason) ??
+    (isTerminalStopReason(stopReason) ? null : extracted.cursorError);
+  // Same cache/partial normalization as classifyPartialResponse:
+  // explicit cachePartial implies cached+partial; complete failure
+  // is partial, never complete.
+  const explicitCachePartial = Boolean(
+    meta.cachePartial || feed.cachePartial || payload?.cachePartial,
+  );
+  const cached = Boolean(
+    meta.cached || feed.cached || payload?.cached || explicitCachePartial,
+  );
+  const allProvidersFailed = Boolean(
+    meta.allProvidersFailed ||
+      feed.allProvidersFailed ||
+      payload?.allProvidersFailed,
+  );
+  const serviceUnavailable = Boolean(
+    meta.serviceUnavailable ||
+      feed.serviceUnavailable ||
+      payload?.serviceUnavailable ||
+      allProvidersFailed,
+  );
+  const partial = Boolean(
+    feed.partial ||
+      meta.partial ||
+      payload?.partial ||
+      explicitCachePartial ||
+      allProvidersFailed ||
+      serviceUnavailable ||
+      (Array.isArray(meta.providerWarnings) && meta.providerWarnings.length) ||
+      isRetryableStopReason(stopReason) ||
+      cursorError,
+  );
   const photographer =
     normalizePhotographerInfo(
       payload?.photographer || feed.photographer || meta.photographer,
@@ -150,9 +195,29 @@ export function normalizePhotographerResponse(payload, requested = {}) {
     items,
     page,
     pageSize,
+    // Terminal stop reasons end the walk; a live cursor continues
+    // it even on a short deadline/budget page.
+    // Continuable via cursor exactly like Discover: a live cursor
+    // (incl. short server token) continues a short/empty budget or
+    // deadline page even when hasMore was left false; an oversized
+    // cursor with no token fallback is an explicit cursorError.
     hasMore:
-      typeof hasMoreRaw === 'boolean' ? hasMoreRaw : items.length >= pageSize,
-    partial: Boolean(feed.partial ?? meta.partial),
+      isTerminalStopReason(stopReason) || cursorError
+        ? false
+        : cursor
+        ? true
+        : typeof hasMoreRaw === 'boolean'
+        ? hasMoreRaw
+        : items.length >= pageSize,
+    cursor,
+    nextCursor: cursor,
+    cursorError,
+    cached,
+    stopReason,
+    partial,
+    cachePartial: cached && partial,
+    allProvidersFailed,
+    serviceUnavailable,
     photographer,
   };
 }

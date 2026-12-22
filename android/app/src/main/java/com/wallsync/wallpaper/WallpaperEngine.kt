@@ -398,6 +398,43 @@ internal object WallpaperEngine {
     val mimeType: String, val width: Int, val height: Int
   )
 
+  /** One file native clear could not delete, with the reason. */
+  data class VaultClearFailure(val path: String, val error: String)
+
+  /**
+   * Structured native clear result (WS37): every file attempted,
+   * split into deleted vs failed, so JS never has to guess from a
+   * bare true whether companions (.backup/.quarantine, invisible
+   * to listVault) survived to resurrect a cleared entry.
+   */
+  data class VaultClearResult(
+    val deleted: List<String>,
+    val failed: List<VaultClearFailure>,
+    val enumerationError: String? = null
+  ) {
+    val complete: Boolean get() = failed.isEmpty() && enumerationError == null
+  }
+
+  /**
+   * WS45 shared vault enumeration: absent directory is genuinely
+   * empty; an existing non-directory or listFiles() == null is
+   * unreadable and throws, never empty success.
+   */
+  private fun enumerateVaultFiles(dir: File): List<File> {
+    if (!dir.exists()) return emptyList()
+    if (!dir.isDirectory) {
+      throw WallpaperException(
+        "VAULT_UNREADABLE",
+        "Vault storage exists but is not a readable directory."
+      )
+    }
+    return dir.listFiles()?.toList()
+      ?: throw WallpaperException(
+        "VAULT_UNREADABLE",
+        "Vault directory could not be listed."
+      )
+  }
+
   private fun vaultDir(context: Context): File =
     File(context.filesDir, "vault").apply { mkdirs() }
 
@@ -416,6 +453,236 @@ internal object WallpaperEngine {
     return digest.joinToString("") { "%02x".format(it) }
   }
 
+  // Serialises vault file mutation/recovery so init-time backup
+  // recovery can never race a download, prune or listing.
+  private val vaultLock = Any()
+
+  private val vaultExtensions = setOf("jpg", "jpeg", "png", "webp", "gif")
+
+  private fun isValidVaultFile(file: File): Boolean {
+    if (!file.isFile || file.length() <= 0L) return false
+    val info = managedFileOf(file)
+    return info.bytes > 0 && info.width > 0 && info.height > 0
+  }
+
+  private fun copyFileSync(source: File, target: File) {
+    FileInputStream(source).use { input ->
+      FileOutputStream(target).use { output ->
+        input.copyTo(output)
+        output.fd.sync()
+      }
+    }
+  }
+
+  /**
+   * Rename [source] onto [target], handling platforms that refuse
+   * to rename over an existing file by swapping the old target
+   * aside first and restoring it if the rename still fails.
+   */
+  private fun moveFileReplacing(source: File, target: File): Boolean {
+    if (source.renameTo(target)) return true
+    if (!target.exists()) return false
+    val aside = File(target.parentFile, "${target.name}.bak-${System.nanoTime()}")
+    if (!target.renameTo(aside)) return false
+    if (source.renameTo(target)) {
+      aside.delete()
+      return true
+    }
+    // Put the old copy back: a failed replacement must never
+    // leave the vault with neither version.
+    aside.renameTo(target)
+    return false
+  }
+
+  /**
+   * Snapshot a valid vault file to its persistent `.backup`
+   * companion (`<base>.<ext>.backup`), mirroring the JS manifest
+   * backup: written via temp + validated rename, never by
+   * truncating the existing backup in place.
+   */
+  private fun ensureVaultBackup(target: File): Boolean {
+    if (!isValidVaultFile(target)) return false
+    val dir = target.parentFile ?: return false
+    val base = target.name.substringBeforeLast('.')
+    val backup = File(dir, "${target.name}.backup")
+    val temp = File(dir, "$base.tmp-${System.nanoTime()}")
+    return try {
+      copyFileSync(target, temp)
+      if (!isValidVaultFile(temp)) {
+        temp.delete()
+        false
+      } else {
+        val moved = moveFileReplacing(temp, backup)
+        if (!moved) temp.delete()
+        moved && isValidVaultFile(backup)
+      }
+    } catch (_: Exception) {
+      temp.delete()
+      false
+    }
+  }
+
+  private fun quarantineVaultFile(file: File) {
+    val dir = file.parentFile ?: return
+    val quarantine = File(dir, "${file.name}.quarantine")
+    quarantine.delete()
+    if (!file.renameTo(quarantine)) {
+      // Mirror JS quarantine-before-overwrite as far as possible;
+      // if even that fails, removing the corrupt main stops it
+      // being listed as a usable vault copy.
+      try {
+        copyFileSync(file, quarantine)
+        file.delete()
+      } catch (_: Exception) {
+        file.delete()
+      }
+    }
+  }
+
+  /**
+   * Restore [backup] as [target] (main missing/corrupt). Rename
+   * first; on renameTo failure copy via a validated temp file;
+   * as a last resort copy directly (safe here: the corrupt main
+   * was already quarantined and the backup is retained until the
+   * restored file validates).
+   */
+  private fun restoreVaultBackup(backup: File, target: File): Boolean {
+    val dir = target.parentFile ?: return false
+    val base = target.name.substringBeforeLast('.')
+    if (backup.renameTo(target)) {
+      if (isValidVaultFile(target)) {
+        // The rename consumed the backup; recreate it so the
+        // next corruption is recoverable too.
+        ensureVaultBackup(target)
+        return true
+      }
+      quarantineVaultFile(target)
+      return false
+    }
+    val temp = File(dir, "$base.tmp-${System.nanoTime()}")
+    return try {
+      copyFileSync(backup, temp)
+      if (!isValidVaultFile(temp)) {
+        temp.delete()
+        return false
+      }
+      if (moveFileReplacing(temp, target) && isValidVaultFile(target)) {
+        return true
+      }
+      temp.delete()
+      // Direct-copy fallback: backup stays in place either way.
+      copyFileSync(backup, target)
+      if (isValidVaultFile(target)) {
+        true
+      } else {
+        target.delete()
+        false
+      }
+    } catch (_: Exception) {
+      temp.delete()
+      if (target.exists() && !isValidVaultFile(target)) target.delete()
+      false
+    }
+  }
+
+  /**
+   * WS25 backup recovery, run on module init and before every
+   * vault listing/download so JS reconciliation always sees the
+   * healed state. Mirrors the JS manifest logic: a valid main
+   * always beats a stale `.backup`; a missing/corrupt main is
+   * restored from a validated `.backup` (or a legacy interrupted-
+   * replacement `.bak-*` file); corrupt mains are quarantined;
+   * `.tmp-*` scratch is cleaned. Never throws.
+   */
+  fun recoverVaultFiles(context: Context) {
+    synchronized(vaultLock) {
+      try {
+        recoverVaultFilesLocked(context)
+      } catch (_: Exception) {
+        // Recovery is best-effort; listing/download proceed and
+        // the next init/listing retries.
+      }
+    }
+  }
+
+  private fun recoverVaultFilesLocked(context: Context) {
+    val dir = File(context.filesDir, "vault")
+    if (!dir.isDirectory) return
+    val files = enumerateVaultFiles(dir).filter { it.isFile }
+    // Interrupted downloads/replacements: scratch, never a main.
+    files
+      .filter { it.name.contains(".tmp-") || it.name.endsWith(".tmp") }
+      .forEach { it.delete() }
+    val remaining = enumerateVaultFiles(dir).filter { it.isFile }
+    val groups = remaining.groupBy { it.name.substringBefore('.') }
+    for ((base, group) in groups) {
+      try {
+        recoverVaultGroup(dir, base, group)
+      } catch (_: Exception) {
+        // One bad group must not block recovery of the rest.
+      }
+    }
+  }
+
+  private fun recoverVaultGroup(dir: File, base: String, group: List<File>) {
+    val mains = group.filter {
+      val ext = it.name.substringAfterLast('.', "")
+      it.name == "$base.$ext" && ext.lowercase() in vaultExtensions
+    }
+    val backups = group.filter { it.name.endsWith(".backup") }
+    val legacyBaks = group.filter { it.name.contains(".bak-") }
+    val validMains = mains
+      .filter { isValidVaultFile(it) }
+      .sortedByDescending { it.lastModified() }
+    if (validMains.isNotEmpty()) {
+      val main = validMains.first()
+      // Valid main wins: drop duplicate/corrupt mains and legacy
+      // replacement scratch, keep (or recreate) the .backup.
+      mains.filter { it != main }.forEach { it.delete() }
+      legacyBaks.forEach { it.delete() }
+      val backup = File(dir, "${main.name}.backup")
+      backups.filter { it != backup }.forEach { it.delete() }
+      if (!isValidVaultFile(backup)) {
+        backup.delete()
+        ensureVaultBackup(main)
+      }
+      return
+    }
+    val candidate = (backups + legacyBaks)
+      .filter { isValidVaultFile(it) }
+      .sortedByDescending { it.lastModified() }
+      .firstOrNull()
+    if (candidate == null) {
+      // Both main and backup corrupt/missing: quarantine the
+      // corrupt main (JS parity), drop invalid backups.
+      mains.forEach { quarantineVaultFile(it) }
+      backups.forEach { it.delete() }
+      legacyBaks.forEach { it.delete() }
+      return
+    }
+    val targetName = if (candidate.name.endsWith(".backup")) {
+      candidate.name.removeSuffix(".backup")
+    } else {
+      val mime = detectMimeType(candidate) ?: "image/jpeg"
+      "$base.${extensionForMime(mime)}"
+    }
+    val target = File(dir, targetName)
+    mains.forEach { quarantineVaultFile(it) }
+    if (restoreVaultBackup(candidate, target)) {
+      // Restored: legacy scratch and other-extension backups are
+      // superseded; the target's own .backup is the recovery copy.
+      legacyBaks.forEach { it.delete() }
+      val keepBackup = File(dir, "${target.name}.backup")
+      backups.filter { it != keepBackup && it.exists() }.forEach { it.delete() }
+      if (!isValidVaultFile(keepBackup)) {
+        keepBackup.delete()
+        ensureVaultBackup(target)
+      }
+    }
+    // On restore failure the validated backup is left untouched
+    // for the next init/listing to retry.
+  }
+
   /**
    * Downloads (or copies, for file:// sources such as imported
    * favourites) a wallpaper original into app-private vault storage.
@@ -423,32 +690,100 @@ internal object WallpaperEngine {
    */
   fun downloadToVault(context: Context, id: String, sourceUri: String): ManagedFile {
     return withResolvedImageFile(context, sourceUri) { imageFile ->
+      synchronized(vaultLock) {
+      // Heal a missing/corrupt main from its .backup first, so
+      // replacement below snapshots a valid previous copy.
+      try {
+        recoverVaultFilesLocked(context)
+      } catch (_: Exception) {
+      }
       val mimeType = detectMimeType(imageFile)
         ?: throw WallpaperException("DECODE_FAILED", "File is not a supported image.")
       val dir = vaultDir(context)
       val base = sanitizeVaultId(id)
       val target = File(dir, "$base.${extensionForMime(mimeType)}")
-      // Atomic replacement: write beside the target, then rename
-      // over it only after the copy completes, so a failed download
-      // never destroys the previous vault copy.
-      val temp = File(dir, "$base.tmp-${System.nanoTime()}")
+      // Atomic replacement: write beside the target, verify the
+      // copy, then rename over the target only after verification,
+      // so a failed/corrupt download never destroys the previous
+      // vault copy. There is deliberately no copy-overwrite
+      // fallback: copying onto the target truncates the old copy
+      // first, so a mid-copy failure would lose both.
+      val stamp = System.nanoTime()
+      val temp = File(dir, "$base.tmp-$stamp")
+      val backup = File(dir, "$base.bak-$stamp")
       try {
         FileInputStream(imageFile).use { input ->
-          FileOutputStream(temp).use { output -> input.copyTo(output) }
+          FileOutputStream(temp).use { output ->
+            input.copyTo(output)
+            output.fd.sync()
+          }
+        }
+        // Verify BEFORE replacing: a zero/invalid dimension on
+        // either axis means the bytes do not decode as an image,
+        // whatever the mime sniff said. The old copy stays put.
+        val verified = managedFileOf(temp)
+        if (verified.bytes <= 0 || verified.width <= 0 || verified.height <= 0) {
+          throw WallpaperException(
+            "DECODE_FAILED",
+            "Downloaded file is not a decodable image."
+          )
+        }
+        // Snapshot the previous valid copy to its persistent
+        // .backup before replacing it (JS backup-first parity).
+        // If that cannot be persisted, abort with the old copy
+        // untouched rather than replacing without a recovery copy.
+        if (target.exists() && isValidVaultFile(target) && !ensureVaultBackup(target)) {
+          throw WallpaperException(
+            "SAVE_FAILED",
+            "Unable to back up the existing vault copy."
+          )
         }
         if (!temp.renameTo(target)) {
-          temp.copyTo(target, overwrite = true)
-          temp.delete()
+          // Same-directory rename should not fail; if the platform
+          // refuses to rename over an existing file, swap via a
+          // backup so the old copy can be restored on failure.
+          val hadTarget = target.exists()
+          if (hadTarget && !target.renameTo(backup)) {
+            throw WallpaperException(
+              "SAVE_FAILED",
+              "Unable to replace the existing vault copy."
+            )
+          }
+          if (!temp.renameTo(target)) {
+            if (hadTarget) backup.renameTo(target)
+            throw WallpaperException(
+              "SAVE_FAILED",
+              "Unable to replace the existing vault copy."
+            )
+          }
+          backup.delete()
         }
       } catch (e: Exception) {
         temp.delete()
+        // Never delete the backup here: if the swap failed after
+        // the old copy was moved aside, the backup IS the old
+        // copy and listVaultFiles ignores it until reconciled.
         throw e
       }
-      // Remove stale copies of this ID under other extensions.
-      dir.listFiles { f ->
-        f.isFile && f.name.substringBeforeLast('.') == base && f != target
-      }?.forEach { it.delete() }
-      managedFileOf(target)
+      // Refresh the .backup to the new verified copy (best
+      // effort: on failure the previous version's backup is
+      // still a valid recovery copy).
+      ensureVaultBackup(target)
+      // Remove stale copies of this ID under other extensions
+      // (and leftovers from an interrupted earlier replacement),
+      // only now that the new copy is verified and in place.
+      // The target's own .backup companion is kept.
+      val keepBackup = File(dir, "${target.name}.backup")
+      enumerateVaultFiles(dir)
+        .filter { f ->
+          f.isFile &&
+            f.name.substringBefore('.') == base &&
+            f != target &&
+            f != keepBackup
+        }
+        .forEach { it.delete() }
+        managedFileOf(target)
+      }
     }
   }
 
@@ -467,11 +802,33 @@ internal object WallpaperEngine {
   }
 
   fun listVaultFiles(context: Context): List<ManagedFile> {
-    val dir = File(context.filesDir, "vault")
-    if (!dir.isDirectory) return emptyList()
-    return dir.listFiles { f -> f.isFile }
-      ?.map { managedFileOf(it) }
-      ?: emptyList()
+    return synchronized(vaultLock) {
+      // Heal missing/corrupt mains from .backup before listing,
+      // so JS reconciliation never sees a recoverable file as
+      // missing (and never re-downloads over a healed copy).
+      try {
+        recoverVaultFilesLocked(context)
+      } catch (_: Exception) {
+      }
+      val dir = File(context.filesDir, "vault")
+      if (!dir.exists()) {
+        emptyList()
+      } else {
+      // Backup/scratch/quarantine companions are not vault
+      // copies: only real mains are listed. A main that no
+      // longer decodes (and could not be healed) stays listed
+      // with zero dimensions so JS can plan a re-download.
+        enumerateVaultFiles(dir)
+          .filter { f ->
+            f.isFile &&
+              !f.name.contains(".tmp-") &&
+              !f.name.contains(".bak-") &&
+              !f.name.endsWith(".backup") &&
+              !f.name.endsWith(".quarantine")
+          }
+          .map { managedFileOf(it) }
+      }
+    }
   }
 
   /** Deletes a file only if it lives inside the named managed directory. */
@@ -481,12 +838,79 @@ internal object WallpaperEngine {
     if (target.parentFile != dir) {
       throw WallpaperException("INVALID_URI", "Refusing to delete a file outside $subdir.")
     }
-    return !target.exists() || target.delete()
+    if (subdir != "vault") {
+      return !target.exists() || target.delete()
+    }
+    return synchronized(vaultLock) {
+      // A pruned vault entry must not resurrect from its .backup
+      // on the next recovery pass: companions go with the main,
+      // and any companion that cannot be deleted fails the prune
+      // so JS keeps the entry (and its tombstone rollback) for a
+      // later retry instead of counting it pruned.
+      val base = target.name.substringBefore('.')
+      val companions = try {
+        enumerateVaultFiles(dir).filter { f ->
+          f.isFile &&
+            f != target &&
+            f.name.substringBefore('.') == base &&
+            (f.name.endsWith(".backup") ||
+              f.name.endsWith(".quarantine") ||
+              f.name.contains(".bak-") ||
+              f.name.contains(".tmp-"))
+        }
+      } catch (_: Exception) {
+        return@synchronized false
+      }
+      var ok = !target.exists() || target.delete()
+      for (companion in companions) {
+        if (companion.exists() && !companion.delete()) ok = false
+      }
+      ok
+    }
   }
 
-  fun clearVault(context: Context) {
-    val dir = File(context.filesDir, "vault")
-    dir.listFiles()?.forEach { it.delete() }
+  fun clearVault(context: Context): VaultClearResult {
+    return synchronized(vaultLock) {
+      val dir = File(context.filesDir, "vault")
+      // Mains, .backup companions and scratch alike: a cleared
+      // vault must have nothing left for recovery to resurrect.
+      // Per-file results are reported, never swallowed: a failed
+      // companion delete is exactly how a cleared entry used to
+      // come back on the next recovery pass.
+      val deleted = mutableListOf<String>()
+      val failed = mutableListOf<VaultClearFailure>()
+      val files = try {
+        enumerateVaultFiles(dir)
+      } catch (e: Exception) {
+        return@synchronized VaultClearResult(
+          emptyList(),
+          emptyList(),
+          e.message ?: "Vault directory could not be listed."
+        )
+      }
+      for (file in files) {
+        try {
+          if (!file.exists() || file.delete()) {
+            deleted.add(file.absolutePath)
+          } else {
+            failed.add(
+              VaultClearFailure(
+                file.absolutePath,
+                "Native delete returned false."
+              )
+            )
+          }
+        } catch (e: Exception) {
+          failed.add(
+            VaultClearFailure(
+              file.absolutePath,
+              e.message ?: "Native delete failed."
+            )
+          )
+        }
+      }
+      VaultClearResult(deleted, failed)
+    }
   }
 
   /**
