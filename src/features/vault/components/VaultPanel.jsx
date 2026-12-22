@@ -13,6 +13,7 @@ import { GlassCard, AppText, AppButton, Divider } from '../../../components';
 import {
   loadVaultManifest,
   loadVaultCleanup,
+  VAULT_CLEAR_PENDING_PATH,
   syncVault,
   clearVault,
 } from '../../../services/vaultService';
@@ -237,7 +238,11 @@ export function VaultPanel() {
           variant="caption"
           color="textSecondary"
           style={{ marginBottom: theme.spacing.sm }}>
-          {`${cleanupPending.length} leftover vault file${cleanupPending.length === 1 ? '' : 's'} could not be deleted earlier. Retry cleanup to remove ${cleanupPending.length === 1 ? 'it' : 'them'}.`}
+          {cleanupPending.some(
+            pending => pending.path === VAULT_CLEAR_PENDING_PATH,
+          )
+            ? 'A vault cleanup did not finish earlier. Retry cleanup to complete it.'
+            : `${cleanupPending.length} leftover vault file${cleanupPending.length === 1 ? '' : 's'} could not be deleted earlier. Retry cleanup to remove ${cleanupPending.length === 1 ? 'it' : 'them'}.`}
         </AppText>
       )}
 
