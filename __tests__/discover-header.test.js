@@ -70,14 +70,14 @@ test('Discover header keeps title, sliders shortcut and provider row', async () 
   expect(titles.length).toBeGreaterThan(0);
 
   const sliders = root.findAllByProps({
-    accessibilityLabel: 'Open search filters',
+    accessibilityLabel: 'Show filters',
   });
   expect(sliders.length).toBeGreaterThan(0);
   const pressable = sliders.find(node => node.props.onPress);
   await ReactTestRenderer.act(async () => {
     pressable.props.onPress();
   });
-  expect(navigation.navigate).toHaveBeenCalledWith('Search');
+  expect(navigation.navigate).not.toHaveBeenCalled();
 
   const providerChips = root.findAll(
     node =>

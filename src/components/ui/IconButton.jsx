@@ -4,7 +4,7 @@ import { useTheme } from '../../hooks/useTheme';
 
 const SIZE_MAP = {
   sm: 36,
-  md: 42,
+  md: 48,
   lg: 48,
 };
 

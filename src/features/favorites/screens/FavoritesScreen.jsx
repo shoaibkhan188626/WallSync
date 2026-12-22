@@ -98,7 +98,7 @@ export function FavoritesScreen({ navigation }) {
     setMenuCollection(null);
     Alert.alert(
       'Delete collection?',
-      `"${col.name}" will be removed. Wallpapers stay in All Favorites.`,
+      `"${col.name}" will be removed. Wallpapers stay in All Favourites.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -135,7 +135,7 @@ export function FavoritesScreen({ navigation }) {
     <View>
       <ScreenHeader
         subtitle="Saved on this device"
-        title="Favorites"
+        title="Favourites"
         rightAction={
           <IconButton
             icon={<FolderPlus size={18} color={theme.colors.text} />}
@@ -198,7 +198,7 @@ export function FavoritesScreen({ navigation }) {
         <Pressable
           onPress={() => setSelectedCollectionId('favorites')}
           accessibilityRole="button"
-          accessibilityLabel="All favorites"
+          accessibilityLabel="All favourites"
           accessibilityState={{ selected: selectedCollectionId === 'favorites' }}
           style={[
             styles.collectionChip,
@@ -231,7 +231,7 @@ export function FavoritesScreen({ navigation }) {
             }
             style={{ marginLeft: 6 }}
           >
-            All Favorites ({favoriteIds.length})
+            All Favourites ({favoriteIds.length})
           </AppText>
         </Pressable>
 

@@ -46,7 +46,7 @@ function WallpaperCardComponent({
       }
       delayLongPress={350}
       accessibilityRole="button"
-      accessibilityLabel={metadata.title}
+      accessibilityLabel={`${metadata.title || 'Wallpaper'}${source.photographer ? ` by ${source.photographer}` : ''}${source.provider ? `, ${source.provider}` : ''}`}
       accessibilityHint={
         onLongPress ? 'Long press for wallpaper options' : undefined
       }
@@ -128,7 +128,7 @@ function WallpaperCardComponent({
             style={styles.providerText}
             numberOfLines={1}
           >
-            {source.provider.toUpperCase()}
+            {(source.provider || 'Wallpaper').toUpperCase()}
           </AppText>
         </View>
 
@@ -138,7 +138,7 @@ function WallpaperCardComponent({
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={
-              isFavorite ? 'Remove from favorites' : 'Add to favorites'
+              isFavorite ? 'Remove from favourites' : 'Add to favourites'
             }
             style={[
               styles.favoriteBtn,
@@ -194,7 +194,7 @@ export const WallpaperCard = memo(WallpaperCardComponent);
 const styles = StyleSheet.create({
   container: {
     overflow: 'hidden',
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     justifyContent: 'space-between',
   },
   pressed: {

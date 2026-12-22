@@ -1,10 +1,10 @@
 export const colors = {
   dark: {
-    background: '#000000',
-    surface: '#0A0A0C',
-    surfaceElevated: '#121216',
+    background: '#121212',
+    surface: '#1E1E1E',
+    surfaceElevated: '#2C2C2C',
     glass: 'rgba(255,255,255,0.05)',
-    glassBorder: 'rgba(255,255,255,0.11)',
+    glassBorder: 'rgba(255,255,255,0.08)',
 
     primary: '#B7C8FF',
     primaryMuted: '#879BCF',

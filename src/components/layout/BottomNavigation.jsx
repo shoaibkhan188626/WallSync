@@ -75,8 +75,8 @@ function AnimatedTabItem({
 
   return (
     <Pressable
-      accessibilityRole="button"
-      accessibilityState={isFocused ? { selected: true } : {}}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: isFocused }}
       accessibilityLabel={accessibilityLabel || label}
       onPress={onPress}
       onLongPress={onLongPress}
@@ -138,7 +138,7 @@ export function BottomNavigation({ state, descriptors, navigation }) {
   const insets = useSafeAreaInsets();
 
   const barBackground = isDark
-    ? 'rgba(10, 10, 12, 0.95)'
+    ? 'rgba(18, 18, 18, 0.95)'
     : 'rgba(255, 255, 255, 0.94)';
 
   const activePillBg = isDark
