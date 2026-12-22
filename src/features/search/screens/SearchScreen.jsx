@@ -278,9 +278,7 @@ export function SearchScreen({ navigation }) {
           <AppText variant="subheading" align="center">
             {!hasActiveFilter
               ? 'Search across verified photography APIs'
-              : fetchFailed
-                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).title
-                : 'No matching wallpapers found'}
+              : resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).title}
           </AppText>
 
           <AppText
@@ -290,9 +288,7 @@ export function SearchScreen({ navigation }) {
           >
             {!hasActiveFilter
               ? 'Filter by category, source, tone or colour, or enter a subject above.'
-              : fetchFailed
-                ? resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).body
-                : 'Try clearing filters or broadening your search term.'}
+              : resolveEmptyFeedState({ fetchFailed, hasFilter: true, partial, serviceUnavailable }).body}
           </AppText>
           {hasActiveFilter && fetchFailed && (
             <AppButton
@@ -300,6 +296,19 @@ export function SearchScreen({ navigation }) {
               variant="glass"
               size="sm"
               onPress={() => runSearch({ targetPage: 1, replace: true })}
+              style={{ marginTop: theme.spacing.md }}
+            />
+          )}
+          {hasActiveFilter && !fetchFailed && hasMore && page < FEED_MAX_PAGE && (
+            // This page held no relevant matches but the backend
+            // says more pages exist (hasMore preserved through the
+            // relevance guard): offer the continuation explicitly,
+            // an empty list may never fire onEndReached.
+            <AppButton
+              title="Load more results"
+              variant="glass"
+              size="sm"
+              onPress={() => runSearch({ targetPage: page + 1, replace: false })}
               style={{ marginTop: theme.spacing.md }}
             />
           )}

@@ -48,7 +48,7 @@ export function resolveEmptyFeedState({
     return {
       kind: 'no-matches',
       title: 'No wallpapers match these filters',
-      body: 'Try a different source, tone or colour, or clear the filters above.',
+      body: 'Try a different search term, source, tone or colour, or clear the filters above.',
       showRetry: false,
     };
   }

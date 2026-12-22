@@ -29,6 +29,38 @@ export function normalizeVaultManifest(raw) {
   return out;
 }
 
+/**
+ * A native vault file/result is only a verified original when BOTH
+ * dimensions decode to positive values and it has bytes. Native
+ * bounds-decode reports 0 for an undecodable file; a single zero
+ * axis is just as invalid as two — accepting it used to overwrite
+ * a good manifest entry with width/height null and count the
+ * corrupt replacement as downloaded. Missing fields (undefined)
+ * are "unknown" for legacy listings; an explicit 0/negative/NaN
+ * is invalid.
+ */
+export function hasInvalidVaultDimensions(file) {
+  if (!file || typeof file !== 'object') return true;
+  const invalid = value =>
+    value !== undefined &&
+    value !== null &&
+    !(Number(value) > 0);
+  return invalid(file.width) || invalid(file.height) || invalid(file.bytes);
+}
+
+export function isVerifiedVaultDownload(result) {
+  return Boolean(
+    result &&
+      typeof result.path === 'string' &&
+      result.path &&
+      typeof result.fileUri === 'string' &&
+      result.fileUri.startsWith('file://') &&
+      Number(result.bytes) > 0 &&
+      Number(result.width) > 0 &&
+      Number(result.height) > 0,
+  );
+}
+
 export function vaultStats(manifest, favoriteIds = []) {
   const entries = Object.values(normalizeVaultManifest(manifest));
   const favSet = new Set(favoriteIds || []);
@@ -66,8 +98,12 @@ export function planVaultSync({
       ? null
       : new Set(
           (Array.isArray(nativeFiles) ? nativeFiles : [])
-            .map(f => f?.path)
-            .filter(Boolean),
+            // A file that is present but undecodable (explicit
+            // zero dimension/bytes) is not a usable vault copy:
+            // plan it as missing so it is re-downloaded instead
+            // of trusted as already-offline.
+            .filter(f => f?.path && !hasInvalidVaultDimensions(f))
+            .map(f => f.path),
         );
 
   const favorites = [];

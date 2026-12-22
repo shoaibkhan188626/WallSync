@@ -17,7 +17,10 @@ import {
   normalizePhotographerInfo,
   normalizePhotographerResponse,
 } from '../utils/photographer';
-import { filterRelevantSearchResults } from '../utils/searchRelevance';
+import {
+  filterRelevantSearchResults,
+  queryTokens,
+} from '../utils/searchRelevance';
 
 // Respect backend 429 Retry-After: do not hammer while cooling down.
 let rateLimitedUntil = 0;
@@ -36,24 +39,71 @@ function noteRateLimit(error) {
     rateLimitedUntil = Date.now() + wait * 1000;
   }
 }
+/**
+ * Partial-response classification against the backend contract as
+ * actually sent today (wallsync_backend feedResponse): meta carries
+ * `partial: true` only when the page was cut short, and
+ * `providerWarnings: [{provider, message}]` only when a provider
+ * failed/timed out. It does NOT send providersAttempted /
+ * providersFailed / allProvidersFailed, so "all providers failed"
+ * must never be inferred from warnings alone — with only
+ * partial+providerWarnings an empty page is partial-empty (some
+ * sources did not answer), not proven service-unavailable.
+ *
+ * If/when the backend adds providersAttempted/providersFailed (or
+ * an explicit allProvidersFailed), both shapes are honoured: the
+ * counts are read from meta or the photographer data envelope, and
+ * allProvidersFailed is derived only from real counts. Unknown
+ * counts surface as null, never as an invented number. The shared
+ * fixture in __tests__/fixtures/backend-feed-meta.json pins both
+ * shapes; keep it in sync with the backend repo's copy.
+ */
 export function classifyPartialResponse(response) {
   const meta = response?.meta || {};
+  const data =
+    response?.data && !Array.isArray(response.data) ? response.data : {};
   const providerWarnings = Array.isArray(meta.providerWarnings)
     ? meta.providerWarnings
-    : Array.isArray(response?.providerWarnings)
-      ? response.providerWarnings
-      : [];
-  const partial = Boolean(meta.partial ?? response?.partial ?? providerWarnings.length);
-  const attempted = Number(
-    meta.providersAttempted ?? meta.providerCount ?? meta.providersTotal,
+    : Array.isArray(data.providerWarnings)
+      ? data.providerWarnings
+      : Array.isArray(response?.providerWarnings)
+        ? response.providerWarnings
+        : [];
+  // Warnings present means a provider did not answer, whatever a
+  // stale explicit partial flag says.
+  const partial = Boolean(
+    meta.partial || data.partial || response?.partial || providerWarnings.length,
   );
-  const failed = Number(meta.providersFailed ?? providerWarnings.length);
-  const allProvidersFailed = Boolean(
-    meta.allProvidersFailed ??
-      response?.allProvidersFailed ??
-      (partial && attempted > 0 && failed >= attempted),
+  const countOrNull = value => {
+    if (value === undefined || value === null || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+  };
+  const providersAttempted = countOrNull(
+    meta.providersAttempted ??
+      data.providersAttempted ??
+      meta.providerCount ??
+      meta.providersTotal,
   );
-  return { partial, providerWarnings, allProvidersFailed };
+  const providersFailed =
+    countOrNull(meta.providersFailed ?? data.providersFailed) ??
+    (providersAttempted !== null ? providerWarnings.length : null);
+  const explicitAllFailed =
+    meta.allProvidersFailed ?? data.allProvidersFailed ?? response?.allProvidersFailed;
+  const allProvidersFailed =
+    explicitAllFailed === true ||
+    (partial &&
+      providersAttempted !== null &&
+      providersAttempted > 0 &&
+      providersFailed !== null &&
+      providersFailed >= providersAttempted);
+  return {
+    partial,
+    providerWarnings,
+    providersAttempted,
+    providersFailed,
+    allProvidersFailed,
+  };
 }
 
 function errorResult({ error, page, fallbackItems }) {
@@ -143,23 +193,43 @@ async function fetchFeed({
     const items = relevanceQuery
       ? filterRelevantSearchResults(response.data || [], relevanceQuery)
       : response.data || [];
-    const relevanceEmptied =
-      relevanceQuery && items.length === 0 && (response.data || []).length > 0;
-    const { partial, providerWarnings, allProvidersFailed } =
-      classifyPartialResponse(response);
-    const partialEmpty = partial && items.length === 0 && !relevanceEmptied;
-    // A partial empty response is not evidence that nothing matches:
-    // providers that could have answered did not. Surface it through
-    // the existing fetch-failed/retry empty state, centrally, rather
-    // than letting Discover/Search render "no matches". Partial with
-    // results stays usable, with a subtle warning.
-    return {
-      items,
-      meta: relevanceEmptied
-        ? { ...(response.meta || {}), count: 0, hasMore: false }
-        : response.meta || {},
+    const {
       partial,
       providerWarnings,
+      providersAttempted,
+      providersFailed,
+      allProvidersFailed,
+    } = classifyPartialResponse(response);
+    // A typed query with no significant token ("wallpaper hd",
+    // "!!!") empties every page by construction: terminal
+    // no-matches, hasMore discarded, retry would not help.
+    const noTokenQuery = Boolean(
+      relevanceQuery && queryTokens(relevanceQuery).length === 0,
+    );
+    // A partial empty response is not evidence that nothing
+    // matches: providers that could have answered did not. That
+    // holds even when the relevance guard emptied the page — the
+    // missing providers might have had the relevant items — so
+    // partial-empty / service-unavailable take precedence over the
+    // ordinary no-matches state. Partial with results stays
+    // usable, with a subtle warning.
+    const partialEmpty = partial && items.length === 0 && !noTokenQuery;
+    return {
+      items,
+      // Preserve the backend's hasMore exactly: a page emptied by
+      // the relevance guard (or a partial page) may still have
+      // relevant items on the next page, and discarding hasMore
+      // stranded the feed at an ordinary empty state with no way
+      // to continue. count is the filtered, on-screen count.
+      meta: {
+        ...(response.meta || {}),
+        count: items.length,
+        ...(noTokenQuery ? { hasMore: false } : {}),
+      },
+      partial,
+      providerWarnings,
+      providersAttempted,
+      providersFailed,
       allProvidersFailed,
       serviceUnavailable: partialEmpty && allProvidersFailed,
       fetchFailed: partialEmpty,
@@ -168,7 +238,7 @@ async function fetchFeed({
         ? 'Wallpaper sources are temporarily unavailable — please retry.'
         : partialEmpty
           ? 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
-          : partial
+          : partial && items.length > 0
             ? 'Some sources are unavailable right now, so results may be incomplete.'
             : undefined,
     };
@@ -340,12 +410,29 @@ export async function fetchPhotographerWallpapers({
       page,
       pageSize,
     });
+    const classified = classifyPartialResponse(response);
+    // Same partial-empty rule as discover/search: an empty page
+    // from a provider that did not answer is a retryable failure,
+    // not an empty creator profile. hasMore is preserved as sent.
+    const partialEmpty = classified.partial && feed.items.length === 0;
     return {
       ...feed,
+      partial: classified.partial,
+      providerWarnings: classified.providerWarnings,
+      providersAttempted: classified.providersAttempted,
+      providersFailed: classified.providersFailed,
+      allProvidersFailed: classified.allProvidersFailed,
+      serviceUnavailable: partialEmpty && classified.allProvidersFailed,
       meta: { page: feed.page, pageSize: feed.pageSize, hasMore: feed.hasMore },
-      fetchFailed: false,
+      fetchFailed: partialEmpty,
       isOfflineFallback: false,
-      warning: null,
+      warning: partialEmpty
+        ? classified.allProvidersFailed
+          ? 'Wallpaper sources are temporarily unavailable — please retry.'
+          : 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
+        : classified.partial
+          ? 'Some sources are unavailable right now, so results may be incomplete.'
+          : null,
     };
   } catch (error) {
     noteRateLimit(error);

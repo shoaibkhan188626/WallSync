@@ -6,6 +6,7 @@ import {
   writeStoredJSON,
 } from './storage';
 import {
+  isVerifiedVaultDownload,
   normalizeVaultManifest,
   planVaultSync,
   vaultOriginalUrl,
@@ -97,12 +98,16 @@ export function createVaultService({
       const byPath = new Map(nativeFiles.map(f => [f?.path, f]));
       for (const [id, entry] of Object.entries(next)) {
         const file = byPath.get(entry.path);
-        if (file && (Number(file.width) > 0 || Number(file.height) > 0)) {
+        // Dimensions are a pair: only a listing with BOTH axes
+        // positive may replace the recorded pair. A zero axis
+        // means the stored file no longer decodes — keep the old
+        // pair here; planVaultSync already queued a re-download
+        // (or prune) for that entry.
+        if (file && Number(file.width) > 0 && Number(file.height) > 0) {
           next[id] = {
             ...entry,
-            width: Number(file.width) > 0 ? Number(file.width) : entry.width,
-            height:
-              Number(file.height) > 0 ? Number(file.height) : entry.height,
+            width: Number(file.width),
+            height: Number(file.height),
           };
         }
       }
@@ -124,13 +129,23 @@ export function createVaultService({
           throw new Error('No original-resolution URL for this wallpaper');
         }
         const result = await nativeModule.downloadToVault(item.id, sourceUrl);
+        // Replacement is all-or-nothing at the manifest level too:
+        // an unverified result (zero/invalid dimension, no bytes,
+        // bad path/URI) is a failed download and must not replace
+        // a previous good entry. Native validates before renaming
+        // over the old file, so the old copy is still on disk.
+        if (!isVerifiedVaultDownload(result)) {
+          throw new Error(
+            'Downloaded vault file could not be verified (invalid dimensions)',
+          );
+        }
         next[item.id] = {
           id: item.id,
           path: result.path,
           fileUri: result.fileUri,
-          bytes: Number(result.bytes) || 0,
-          width: Number(result.width) > 0 ? Number(result.width) : null,
-          height: Number(result.height) > 0 ? Number(result.height) : null,
+          bytes: Number(result.bytes),
+          width: Number(result.width),
+          height: Number(result.height),
           downloadedAt: now(),
           sourceUrl,
         };

@@ -11,6 +11,7 @@ import { FavoritesProvider } from '../src/app/providers/FavoritesProvider';
 import { WallpaperDetailsScreen } from '../src/features/wallpaper-details/screens/WallpaperDetailsScreen';
 import {
   buildDetailsListContext,
+  DOUBLE_TAP_WINDOW_MS,
   normalizeDetailsListContext,
   resolveDetailsSwipe,
   resolveNeighbourIndex,
@@ -272,35 +273,46 @@ describe('Details swipe actions', () => {
   });
 
   test('double-tap toggles favourite with toast; single tap toggles HUD', async () => {
-    const navigation = nav();
-    const renderer = await renderDetails(
-      {
-        wallpaper: items[0],
-        listContext: buildDetailsListContext(items, items[0], 'discover'),
-      },
-      navigation,
-    );
-    const root = renderer.root;
+    // Fake timers: tap disambiguation compares Date.now() against
+    // the 260ms double-tap window, so with real timers a loaded
+    // CI machine could stretch the gap between the two awaited
+    // taps past the window and turn the double-tap into two
+    // single taps (the flake), and the HUD assertion depended on
+    // a real 400ms sleep. Frozen time makes both deterministic.
+    jest.useFakeTimers();
+    try {
+      const navigation = nav();
+      const renderer = await renderDetails(
+        {
+          wallpaper: items[0],
+          listContext: buildDetailsListContext(items, items[0], 'discover'),
+        },
+        navigation,
+      );
+      const root = renderer.root;
 
-    await tap(root);
-    await tap(root);
-    expect(textValues(root)).toContain('Added to favourites.');
+      await tap(root);
+      await tap(root);
+      expect(textValues(root)).toContain('Added to favourites.');
 
-    await tap(root);
-    await tap(root);
-    expect(textValues(root)).toContain('Removed from favourites.');
+      await tap(root);
+      await tap(root);
+      expect(textValues(root)).toContain('Removed from favourites.');
 
-    // Single tap: HUD hides after the double-tap window.
-    const boxNoneCount = () =>
-      root.findAll(node => node.props?.pointerEvents === 'box-none').length;
-    const before = boxNoneCount();
-    await tap(root);
-    await ReactTestRenderer.act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 400));
-    });
-    expect(boxNoneCount()).toBeLessThan(before);
+      // Single tap: HUD hides after the double-tap window.
+      const boxNoneCount = () =>
+        root.findAll(node => node.props?.pointerEvents === 'box-none').length;
+      const before = boxNoneCount();
+      await tap(root);
+      await ReactTestRenderer.act(async () => {
+        jest.advanceTimersByTime(DOUBLE_TAP_WINDOW_MS + 50);
+      });
+      expect(boxNoneCount()).toBeLessThan(before);
 
-    await ReactTestRenderer.act(async () => renderer.unmount());
+      await ReactTestRenderer.act(async () => renderer.unmount());
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('accessibility adjustable actions move between wallpapers', async () => {

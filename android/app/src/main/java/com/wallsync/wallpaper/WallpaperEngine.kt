@@ -428,23 +428,62 @@ internal object WallpaperEngine {
       val dir = vaultDir(context)
       val base = sanitizeVaultId(id)
       val target = File(dir, "$base.${extensionForMime(mimeType)}")
-      // Atomic replacement: write beside the target, then rename
-      // over it only after the copy completes, so a failed download
-      // never destroys the previous vault copy.
-      val temp = File(dir, "$base.tmp-${System.nanoTime()}")
+      // Atomic replacement: write beside the target, verify the
+      // copy, then rename over the target only after verification,
+      // so a failed/corrupt download never destroys the previous
+      // vault copy. There is deliberately no copy-overwrite
+      // fallback: copying onto the target truncates the old copy
+      // first, so a mid-copy failure would lose both.
+      val stamp = System.nanoTime()
+      val temp = File(dir, "$base.tmp-$stamp")
+      val backup = File(dir, "$base.bak-$stamp")
       try {
         FileInputStream(imageFile).use { input ->
-          FileOutputStream(temp).use { output -> input.copyTo(output) }
+          FileOutputStream(temp).use { output ->
+            input.copyTo(output)
+            output.fd.sync()
+          }
+        }
+        // Verify BEFORE replacing: a zero/invalid dimension on
+        // either axis means the bytes do not decode as an image,
+        // whatever the mime sniff said. The old copy stays put.
+        val verified = managedFileOf(temp)
+        if (verified.bytes <= 0 || verified.width <= 0 || verified.height <= 0) {
+          throw WallpaperException(
+            "DECODE_FAILED",
+            "Downloaded file is not a decodable image."
+          )
         }
         if (!temp.renameTo(target)) {
-          temp.copyTo(target, overwrite = true)
-          temp.delete()
+          // Same-directory rename should not fail; if the platform
+          // refuses to rename over an existing file, swap via a
+          // backup so the old copy can be restored on failure.
+          val hadTarget = target.exists()
+          if (hadTarget && !target.renameTo(backup)) {
+            throw WallpaperException(
+              "SAVE_FAILED",
+              "Unable to replace the existing vault copy."
+            )
+          }
+          if (!temp.renameTo(target)) {
+            if (hadTarget) backup.renameTo(target)
+            throw WallpaperException(
+              "SAVE_FAILED",
+              "Unable to replace the existing vault copy."
+            )
+          }
+          backup.delete()
         }
       } catch (e: Exception) {
         temp.delete()
+        // Never delete the backup here: if the swap failed after
+        // the old copy was moved aside, the backup IS the old
+        // copy and listVaultFiles ignores it until reconciled.
         throw e
       }
-      // Remove stale copies of this ID under other extensions.
+      // Remove stale copies of this ID under other extensions
+      // (and leftovers from an interrupted earlier replacement),
+      // only now that the new copy is verified and in place.
       dir.listFiles { f ->
         f.isFile && f.name.substringBeforeLast('.') == base && f != target
       }?.forEach { it.delete() }
@@ -469,7 +508,14 @@ internal object WallpaperEngine {
   fun listVaultFiles(context: Context): List<ManagedFile> {
     val dir = File(context.filesDir, "vault")
     if (!dir.isDirectory) return emptyList()
-    return dir.listFiles { f -> f.isFile }
+    // Replacement scratch files (.tmp-/.bak-) are not vault
+    // copies: an interrupted replacement must not surface as a
+    // present file with zero dimensions in JS reconciliation.
+    // Real copies that no longer decode stay listed with zero
+    // dimensions so JS can plan a re-download.
+    return dir.listFiles { f ->
+      f.isFile && !f.name.contains(".tmp-") && !f.name.contains(".bak-")
+    }
       ?.map { managedFileOf(it) }
       ?: emptyList()
   }

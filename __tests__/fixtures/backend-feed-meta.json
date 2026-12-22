@@ -1,0 +1,154 @@
+{
+  "_comment": "Shared backend feed-meta contract fixture. Mirror in wallsync_backend tests. 'current' cases are the meta wallsync_backend feedResponse actually sends today: partial/providerWarnings are present ONLY when applicable, and providersAttempted/providersFailed/allProvidersFailed are never sent. 'future' cases pin the shape if the backend adds provider counts, so the frontend handles both without inventing counts from warnings alone.",
+  "current": {
+    "completeEmptyNoMatches": {
+      "data": [],
+      "meta": {
+        "cached": false,
+        "count": 0,
+        "hasMore": false,
+        "page": 1,
+        "pageSize": 20
+      }
+    },
+    "completeWithResults": {
+      "data": [
+        {
+          "id": "a"
+        }
+      ],
+      "meta": {
+        "cached": false,
+        "count": 1,
+        "hasMore": true,
+        "page": 1,
+        "pageSize": 20
+      }
+    },
+    "partialEmpty": {
+      "data": [],
+      "meta": {
+        "cached": false,
+        "count": 0,
+        "hasMore": true,
+        "page": 1,
+        "pageSize": 20,
+        "partial": true,
+        "providerWarnings": [
+          {
+            "message": "Provider request failed",
+            "provider": "nasa"
+          }
+        ]
+      }
+    },
+    "partialEmptyManyWarnings": {
+      "data": [],
+      "meta": {
+        "cached": false,
+        "count": 0,
+        "hasMore": false,
+        "page": 1,
+        "pageSize": 20,
+        "partial": true,
+        "providerWarnings": [
+          {
+            "message": "Provider request failed",
+            "provider": "nasa"
+          },
+          {
+            "message": "Provider request timed out",
+            "provider": "wikimedia"
+          },
+          {
+            "message": "Provider request failed",
+            "provider": "openverse"
+          }
+        ]
+      }
+    },
+    "partialWithResults": {
+      "data": [
+        {
+          "id": "a"
+        }
+      ],
+      "meta": {
+        "cached": false,
+        "count": 1,
+        "hasMore": true,
+        "page": 1,
+        "pageSize": 20,
+        "partial": true,
+        "providerWarnings": [
+          {
+            "message": "Provider request timed out",
+            "provider": "nasa"
+          }
+        ]
+      }
+    }
+  },
+  "future": {
+    "allProvidersFailedCounts": {
+      "data": [],
+      "meta": {
+        "cached": false,
+        "count": 0,
+        "hasMore": true,
+        "page": 1,
+        "pageSize": 20,
+        "partial": true,
+        "providerWarnings": [
+          {
+            "message": "Provider request failed",
+            "provider": "nasa"
+          },
+          {
+            "message": "Provider request timed out",
+            "provider": "wikimedia"
+          }
+        ],
+        "providersAttempted": 2,
+        "providersFailed": 2
+      }
+    },
+    "allProvidersFailedExplicit": {
+      "data": [],
+      "meta": {
+        "allProvidersFailed": true,
+        "cached": false,
+        "count": 0,
+        "hasMore": false,
+        "page": 1,
+        "pageSize": 20,
+        "partial": true,
+        "providerWarnings": [
+          {
+            "message": "Provider request failed",
+            "provider": "nasa"
+          }
+        ]
+      }
+    },
+    "someProvidersFailedCounts": {
+      "data": [],
+      "meta": {
+        "cached": false,
+        "count": 0,
+        "hasMore": true,
+        "page": 1,
+        "pageSize": 20,
+        "partial": true,
+        "providerWarnings": [
+          {
+            "message": "Provider request failed",
+            "provider": "nasa"
+          }
+        ],
+        "providersAttempted": 4,
+        "providersFailed": 1
+      }
+    }
+  }
+}

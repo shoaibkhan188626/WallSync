@@ -25,7 +25,9 @@ describe('on-device issues', () => {
     });
     const r = await searchRemoteWallpapers({ query: 'zzqxwkj nonexistent subject 12345' });
     expect(r.items).toEqual([]);
-    expect(r.meta.hasMore).toBe(false);
+    // Backend hasMore is preserved through the relevance guard:
+    // a later page may hold relevant items.
+    expect(r.meta.hasMore).toBe(true);
     expect(r.fetchFailed).toBe(false);
   });
 
