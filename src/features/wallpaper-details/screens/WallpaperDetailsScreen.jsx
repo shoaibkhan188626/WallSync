@@ -42,7 +42,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [listContext, setListContext] = useState(() =>
     normalizeDetailsListContext(route.params?.listContext, route.params.wallpaper),
   );
-  const { theme, isDark } = useTheme();
+  const { theme } = useTheme();
   const { isFavorite, toggleFavorite, isReady, favoriteIds, collections } =
     useFavorites();
   const insets = useSafeAreaInsets();
@@ -150,7 +150,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     fullFailed,
   });
   const dimensions = knownDimensions(metadata);
-  const primaryIconColor = isDark ? '#090B10' : '#FFFFFF';
+  const primaryIconColor = theme.colors.onPrimary;
   // Null for legacy items without photographerInfo: name renders
   // plain, never as a fake link (see utils/photographer).
   const photographer = photographerFromWallpaper(wallpaper);
@@ -295,17 +295,8 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         insets={insets}
         theme={theme}
         navigation={navigation}
-        hdBadge={hdBadge}
         listContext={listContext}
         goToNeighbour={goToNeighbour}
-        isZoomed={zoom.isZoomed}
-        resetZoom={zoom.resetZoom}
-        previewMode={previewMode}
-        setPreviewMode={setPreviewMode}
-        setInfoVisible={visible => setSheet('info', visible)}
-        handleShare={handleShare}
-        sharing={sharing}
-        setPickerVisible={visible => setSheet('picker', visible)}
         liked={liked}
         isReady={isReady}
         toggleFavorite={toggleFavorite}
@@ -352,6 +343,14 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         isFavorite={isFavorite}
         isReady={isReady}
         toggleFavorite={toggleFavorite}
+        hdBadge={hdBadge}
+        isZoomed={zoom.isZoomed}
+        resetZoom={zoom.resetZoom}
+        setPreviewMode={setPreviewMode}
+        setInfoVisible={visible => setSheet('info', visible)}
+        handleShare={handleShare}
+        sharing={sharing}
+        setPickerVisible={visible => setSheet('picker', visible)}
       />
 
       <ApplySheet

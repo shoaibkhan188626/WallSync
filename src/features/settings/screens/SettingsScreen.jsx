@@ -1,6 +1,15 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
-import { Moon, Sun, Smartphone, ShieldCheck, Scale, ChevronRight } from 'lucide-react-native';
+import React, { useState } from 'react';
+import { View, Pressable, StyleSheet } from 'react-native';
+import {
+  Moon,
+  Sun,
+  Smartphone,
+  ShieldCheck,
+  Scale,
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { AutomationPanel } from '../../automation/components/AutomationPanel';
 import { HistoryPanel } from '../../history/components/HistoryPanel';
@@ -20,8 +29,50 @@ const THEME_OPTIONS = [
   { key: 'system', label: 'System', icon: Smartphone },
 ];
 
+/**
+ * Collapsed-by-default settings section: a summary row that
+ * expands to reveal the full panel, so Settings opens as a short
+ * list of sections instead of every control at once. The panel
+ * only mounts while expanded; its own state reloads on open.
+ */
+function CollapsibleSection({ title, summary, expanded, onToggle, children }) {
+  const { theme } = useTheme();
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+  return (
+    <View>
+      <GlassCard variant="surface" padding="sm">
+        <Pressable
+          onPress={onToggle}
+          accessibilityRole="button"
+          accessibilityLabel={title}
+          accessibilityHint={
+            expanded ? 'Double tap to collapse' : 'Double tap to expand'
+          }
+          accessibilityState={{ expanded }}
+          style={styles.sectionHeaderRow}
+        >
+          <View style={styles.flex}>
+            <AppText variant="subheading">{title}</AppText>
+            <AppText variant="caption" style={styles.cardSubtitle}>
+              {summary}
+            </AppText>
+          </View>
+          <Chevron
+            size={20}
+            color={theme.colors.textSecondary}
+            style={{ marginLeft: theme.spacing.sm }}
+          />
+        </Pressable>
+      </GlassCard>
+      {expanded && <View style={styles.sectionBody}>{children}</View>}
+    </View>
+  );
+}
+
 export function SettingsScreen({ navigation }) {
   const { theme, themePreference, setThemeMode } = useTheme();
+  const [automationExpanded, setAutomationExpanded] = useState(false);
+  const [vaultExpanded, setVaultExpanded] = useState(false);
 
   return (
     <ScreenContainer scrollable>
@@ -67,21 +118,25 @@ export function SettingsScreen({ navigation }) {
 
       <Divider spacing="xl" />
 
-      <SectionHeader
+      <CollapsibleSection
         title="Auto-Rotation"
-        subtitle="Scheduled wallpaper changes from favourites, a collection, or a live category"
-      />
-
-      <AutomationPanel />
+        summary="Scheduled wallpaper changes from favourites, a collection, or a live category"
+        expanded={automationExpanded}
+        onToggle={() => setAutomationExpanded(prev => !prev)}
+      >
+        <AutomationPanel />
+      </CollapsibleSection>
 
       <Divider spacing="xl" />
 
-      <SectionHeader
+      <CollapsibleSection
         title="Offline Vault"
-        subtitle="Favourite originals stored on this device for network-free rotation"
-      />
-
-      <VaultPanel />
+        summary="Favourite originals stored on this device for network-free rotation"
+        expanded={vaultExpanded}
+        onToggle={() => setVaultExpanded(prev => !prev)}
+      >
+        <VaultPanel />
+      </CollapsibleSection>
 
       <Divider spacing="xl" />
 
@@ -121,8 +176,8 @@ export function SettingsScreen({ navigation }) {
       <Divider spacing="xl" />
 
       <SectionHeader
-        title="Wallpaper Engine"
-        subtitle="Native Android wallpaper application"
+        title="Applying wallpapers"
+        subtitle="How WallSync sets your home and lock screens"
       />
 
       <GlassCard variant="surface">
@@ -130,10 +185,10 @@ export function SettingsScreen({ navigation }) {
           <ShieldCheck size={20} color={theme.colors.success} />
           <View style={{ flex: 1, marginLeft: theme.spacing.sm }}>
             <AppText variant="bodyMedium" weight="semibold">
-              Wallpaper Engine Ready
+              Ready to apply wallpapers
             </AppText>
             <AppText variant="caption" style={{ marginTop: 2 }}>
-              React Native 0.88.1 • Native Kotlin WallpaperManager bridge
+              WallSync can set your home screen, lock screen, or both.
             </AppText>
           </View>
         </View>
@@ -153,6 +208,17 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 48,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 48,
+    paddingHorizontal: 4,
+    paddingVertical: 4,
+  },
+  sectionBody: {
+    marginTop: 12,
   },
   flex: { flex: 1 },
   cardSubtitle: { marginTop: 2 },

@@ -13,15 +13,7 @@ export const detailsStyles = StyleSheet.create({
     justifyContent: 'space-between',
     zIndex: 10,
   },
-  topLeftActions: {
-    alignItems: 'flex-start',
-    gap: 10,
-  },
-  topRightActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
+  // Dark-glass pill over the photo (list position in the top bar).
   hdPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -32,10 +24,51 @@ export const detailsStyles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.16)',
   },
-  // Filled = the distinct full-resolution original is on screen.
-  hdPillLoaded: {
-    backgroundColor: '#F4F5F8',
-    borderColor: '#F4F5F8',
+  positionPill: {
+    alignSelf: 'center',
+    minHeight: 36,
+    justifyContent: 'center',
+  },
+  // HD state pill inside the bottom sheet (theme surface, not over
+  // the photo). Filled variant is applied inline from theme tokens
+  // when the full-resolution original is on screen.
+  sheetHdPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    marginLeft: 8,
+  },
+  // Secondary labelled actions moved from the top bar into the
+  // sheet: every chip is a >=48dp target with a visible label.
+  sheetActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  sheetActionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 48,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  sheetActionChipText: {
+    marginLeft: 6,
+  },
+  // Floating preview-mode control: the sheet itself hides while a
+  // lock/home preview is showing, so the way to cycle/exit preview
+  // stays reachable above it.
+  previewModeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'center',
+    minHeight: 48,
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    borderWidth: 1,
   },
   infoScroll: {
     maxHeight: 520,
@@ -113,6 +146,12 @@ export const detailsStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  badgeRowEnd: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+    marginLeft: 8,
   },
   actionRow: {
     flexDirection: 'row',

@@ -168,6 +168,17 @@ export function SearchScreen({ navigation }) {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   };
 
+  // Re-tapping the already-focused Search tab scrolls back to
+  // the top (same behaviour as the ScrollTopFab).
+  useEffect(() => {
+    const unsubscribe = navigation.addListener?.('tabPress', () => {
+      if (navigation.isFocused?.()) {
+        listRef.current?.scrollToOffset({ offset: 0, animated: true });
+      }
+    });
+    return unsubscribe;
+  }, [navigation]);
+
   const { openWallpaperActions, actionSheetProps } =
     useWallpaperActions(navigation);
 
@@ -180,7 +191,7 @@ export function SearchScreen({ navigation }) {
 
   const renderHeader = () => (
     <View>
-      <ScreenHeader subtitle="Multi-Source Index" title="Search" />
+      <ScreenHeader subtitle="Find your next wallpaper" title="Search" />
 
       <SearchInput
         value={query}
@@ -267,7 +278,7 @@ export function SearchScreen({ navigation }) {
                   ? 'Refresh search'
                   : cursorError && results.length > 0
                   ? 'Retry loading more'
-                  : 'Retry for complete results'
+                  : 'Try again to load everything'
               }
               variant="glass"
               size="sm"
@@ -338,6 +349,17 @@ export function SearchScreen({ navigation }) {
           >
             <SearchIcon size={22} color={theme.colors.primary} />
           </View>
+
+          <View
+            style={[
+              styles.accentRule,
+              {
+                backgroundColor: theme.colors.primary,
+                borderRadius: theme.radius.full,
+                marginBottom: theme.spacing.md,
+              },
+            ]}
+          />
 
           <AppText variant="subheading" align="center">
             {!hasActiveFilter
@@ -481,16 +503,20 @@ const styles = StyleSheet.create({
   providerChip: {
     paddingHorizontal: 12,
     paddingVertical: 10,
-    minHeight: 44,
+    minHeight: 48,
     justifyContent: 'center',
     borderWidth: 1,
   },
   emptyContent: {
     alignItems: 'center',
   },
+  accentRule: {
+    width: 28,
+    height: 3,
+  },
   iconCircle: {
     width: 52,
-    height: 52,
+    minHeight: 52,
     alignItems: 'center',
     justifyContent: 'center',
   },

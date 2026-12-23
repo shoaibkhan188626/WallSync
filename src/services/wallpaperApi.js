@@ -443,7 +443,7 @@ async function fetchFeed({
         : serviceUnavailable
         ? 'Wallpaper sources are temporarily unavailable — please retry.'
         : cachePartial
-        ? 'Showing cached partial results — some sources did not respond, so results may be incomplete. Retry for complete results.'
+        ? 'You are seeing saved results from earlier because some sources did not respond, so some wallpapers may be missing. Try again to load everything.'
         : partialEmpty
         ? 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
         : partial && items.length > 0
@@ -704,7 +704,7 @@ export async function fetchPhotographerWallpapers({
         : partialEmpty && classified.serviceUnavailable
         ? 'Wallpaper sources are temporarily unavailable — please retry.'
         : classified.cachePartial
-        ? 'Showing cached partial results — some sources did not respond, so results may be incomplete. Retry for complete results.'
+        ? 'You are seeing saved results from earlier because some sources did not respond, so some wallpapers may be missing. Try again to load everything.'
         : partialEmpty
         ? 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
         : classified.partial

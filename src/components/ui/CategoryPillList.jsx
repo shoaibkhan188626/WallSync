@@ -10,7 +10,7 @@ export function CategoryPillList({
   style,
   accessibilityLabelPrefix = 'Category',
 }) {
-  const { theme, isDark } = useTheme();
+  const { theme } = useTheme();
 
   return (
     <ScrollView
@@ -21,7 +21,7 @@ export function CategoryPillList({
     >
       {categories.map(item => {
         const isSelected = item.id === selectedId;
-        const activeTextColor = isDark ? '#090B10' : '#FFFFFF';
+        const activeTextColor = theme.colors.onPrimary;
 
         return (
           <Pressable

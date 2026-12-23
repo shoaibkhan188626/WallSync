@@ -133,8 +133,8 @@ export function resolveEmptyFeedState({
     return {
       ...base,
       kind: 'cached-partial-empty',
-      title: "Couldn't load complete results",
-      body: 'Showing cached partial results — some wallpaper sources did not respond, so WallSync cannot say nothing matches. Please retry.',
+      title: "Couldn't load everything",
+      body: 'You are seeing saved results from earlier because some sources did not respond, so we cannot say nothing matches. Try again to load everything.',
       showRetry: true,
     };
   }
@@ -165,7 +165,7 @@ export function resolveEmptyFeedState({
     return {
       ...base,
       kind: 'partial-empty',
-      title: "Couldn't load complete results",
+      title: "Couldn't load everything",
       body: 'Some wallpaper sources did not respond, so WallSync cannot say nothing matches. Please retry.',
       showRetry: true,
     };
@@ -185,7 +185,7 @@ export function resolveEmptyFeedState({
     return {
       ...base,
       kind: 'incomplete',
-      title: "Couldn't load complete results",
+      title: "Couldn't load everything",
       body: 'The wallpaper sources ran out of time for this page, so WallSync cannot say nothing matches. Please retry or load more.',
       showRetry: true,
     };

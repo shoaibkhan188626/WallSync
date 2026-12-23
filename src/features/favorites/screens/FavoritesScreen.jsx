@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   ScrollView,
@@ -55,6 +55,18 @@ export function FavoritesScreen({ navigation }) {
   const [renamingId, setRenamingId] = useState(null);
   const [renameText, setRenameText] = useState('');
   const [menuCollection, setMenuCollection] = useState(null);
+  const listRef = useRef(null);
+
+  // Re-tapping the already-focused Favourites tab scrolls the
+  // grid back to the top.
+  useEffect(() => {
+    const unsubscribe = navigation.addListener?.('tabPress', () => {
+      if (navigation.isFocused?.()) {
+        listRef.current?.scrollToOffset({ offset: 0, animated: true });
+      }
+    });
+    return unsubscribe;
+  }, [navigation]);
 
   const activeCollection = useMemo(
     () => collections.find(col => col.id === selectedCollectionId) || null,
@@ -374,6 +386,17 @@ export function FavoritesScreen({ navigation }) {
           )}
         </View>
 
+        <View
+          style={[
+            styles.accentRule,
+            {
+              backgroundColor: theme.colors.primary,
+              borderRadius: theme.radius.full,
+              marginBottom: theme.spacing.md,
+            },
+          ]}
+        />
+
         <AppText variant="subheading" align="center">
           {activeCollection
             ? `${activeCollection.name} is empty`
@@ -406,6 +429,7 @@ export function FavoritesScreen({ navigation }) {
   return (
     <ScreenContainer>
       <MasonryWallpaperGrid
+        ref={listRef}
         items={isReady ? displayedWallpapers : []}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={isReady ? renderEmpty() : (<GlassCard variant="glass" padding="xl"><AppText variant="caption" align="center">Loading saved wallpapers...</AppText></GlassCard>)}
@@ -490,12 +514,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 14,
     paddingVertical: 10,
-    minHeight: 44,
+    minHeight: 48,
     borderWidth: 1,
   },
   inlineRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 48,
   },
   inlineInput: {
     flex: 1,
@@ -520,9 +545,13 @@ const styles = StyleSheet.create({
   center: {
     alignItems: 'center',
   },
+  accentRule: {
+    width: 28,
+    height: 3,
+  },
   iconCircle: {
     width: 52,
-    height: 52,
+    minHeight: 52,
     alignItems: 'center',
     justifyContent: 'center',
   },

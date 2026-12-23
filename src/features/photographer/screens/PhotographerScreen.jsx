@@ -364,11 +364,11 @@ export function PhotographerScreen({ route, navigation }) {
         <View style={{ marginBottom: theme.spacing.sm }}>
           <AppText variant="caption" color="warning">
             {cachePartial
-              ? 'Showing cached partial results — some results may be missing right now.'
+              ? 'You are seeing saved results from earlier, so some may be missing right now.'
               : 'Some results may be missing right now.'}
           </AppText>
           <AppButton
-            title="Retry for complete results"
+            title="Try again to load everything"
             variant="glass"
             size="sm"
             onPress={() => loadPage(1, true, true)}

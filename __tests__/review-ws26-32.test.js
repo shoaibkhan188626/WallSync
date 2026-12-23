@@ -319,8 +319,8 @@ describe('WS31 cached partial semantics', () => {
     const r = await fetchDiscoverWallpapers({});
     expect(r.partial).toBe(true);
     expect(r.cachePartial).toBe(true);
-    expect(r.warning).toMatch(/cached partial/);
-    expect(r.warning).toMatch(/Retry/);
+    expect(r.warning).toMatch(/saved results from earlier/);
+    expect(r.warning).toMatch(/Try again/);
   });
 
   test('empty cached partial: feedState retry + load-more, never no-matches', () => {
@@ -341,7 +341,7 @@ describe('WS31 cached partial semantics', () => {
     ]) {
       const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
       expect(src).toContain('cachePartial');
-      expect(src).toContain('Retry for complete results');
+      expect(src).toContain('Try again to load everything');
     }
   });
 });

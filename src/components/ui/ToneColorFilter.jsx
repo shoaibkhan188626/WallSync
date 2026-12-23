@@ -22,8 +22,8 @@ export function ToneColorFilter({
   onColorChange,
   style,
 }) {
-  const { theme, isDark } = useTheme();
-  const activeTextColor = isDark ? '#090B10' : '#FFFFFF';
+  const { theme } = useTheme();
+  const activeTextColor = theme.colors.onPrimary;
   const allColorsSelected = !color;
 
   return (

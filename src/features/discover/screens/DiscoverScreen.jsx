@@ -13,6 +13,7 @@ import {
   WifiOff,
   RefreshCw,
   ChevronRight,
+  X,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
@@ -29,6 +30,7 @@ import {
   usePaginatedFeed,
 } from '../../../hooks/usePaginatedFeed';
 import { loadAutomation } from '../../../services/automationService';
+import { storage } from '../../../services/storage';
 import {
   ScreenContainer,
   AppButton,
@@ -44,6 +46,10 @@ import {
 import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
 import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
+
+const AUTO_ROTATION_CARD_DISMISSED_KEY =
+  '@wallsync/discover_auto_rotation_card_dismissed_v1';
+const LONG_PRESS_HINT_SEEN_KEY = '@wallsync/discover_long_press_hint_seen_v1';
 
 // Fresh opaque seed per pull-to-refresh; must match the backend seed
 // contract (<=32 chars, [A-Za-z0-9_-]).
@@ -98,6 +104,52 @@ export function DiscoverScreen({ navigation }) {
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [automation, setAutomation] = useState(null);
   const [showFilters, setShowFilters] = useState(null);
+  // null = dismissal/seen flags not loaded yet; the card and hint
+  // render only once known not dismissed/seen, so they never flash
+  // for users who already dismissed them.
+  const [rotationCardDismissed, setRotationCardDismissed] = useState(null);
+  const [longPressHintSeen, setLongPressHintSeen] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    storage
+      .getString(AUTO_ROTATION_CARD_DISMISSED_KEY)
+      .then(value => {
+        if (!cancelled) {
+          setRotationCardDismissed(value === '1');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRotationCardDismissed(false);
+        }
+      });
+    storage
+      .getString(LONG_PRESS_HINT_SEEN_KEY)
+      .then(value => {
+        if (!cancelled) {
+          setLongPressHintSeen(value === '1');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLongPressHintSeen(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const dismissRotationCard = useCallback(() => {
+    setRotationCardDismissed(true);
+    storage.setString(AUTO_ROTATION_CARD_DISMISSED_KEY, '1').catch(() => {});
+  }, []);
+
+  const dismissLongPressHint = useCallback(() => {
+    setLongPressHintSeen(true);
+    storage.setString(LONG_PRESS_HINT_SEEN_KEY, '1').catch(() => {});
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
@@ -156,7 +208,7 @@ export function DiscoverScreen({ navigation }) {
             seed: feedSeedRef.current,
             cursor: requestCursor,
             // Refresh signal (cache bypass) on replace only —
-            // pull-to-refresh / retry-for-complete. Appends and
+            // pull-to-refresh / try-again-for-full-results. Appends and
             // selection switches never send it.
             refresh: refresh && replace,
           }),
@@ -243,7 +295,7 @@ export function DiscoverScreen({ navigation }) {
   }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
 
   // Retry after a failed / partial fetch: same selection, same
-  // seed, page 1, with the refresh signal so retry-for-complete
+  // seed, page 1, with the refresh signal so trying again for full results
   // bypasses the cached partial page instead of re-serving it.
   const handleRetry = useCallback(async () => {
     setSwitchingFeed(true);
@@ -325,9 +377,21 @@ export function DiscoverScreen({ navigation }) {
     setShowScrollTop(shouldShowScrollTop(event.nativeEvent.contentOffset.y));
   };
 
-  const scrollToTop = () => {
+  const scrollToTop = useCallback(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
-  };
+  }, []);
+
+  // Re-tapping the Discover tab scrolls back to the top. The tab
+  // bar emits tabPress before navigating, so isFocused() is only
+  // true on a genuine re-tap, not when arriving from another tab.
+  useEffect(() => {
+    const unsubscribe = navigation.addListener?.('tabPress', () => {
+      if (navigation.isFocused?.()) {
+        scrollToTop();
+      }
+    });
+    return unsubscribe;
+  }, [navigation, scrollToTop]);
 
   const hasFilter =
     selectedTone !== 'all' ||
@@ -364,12 +428,25 @@ export function DiscoverScreen({ navigation }) {
   const renderHeader = () => (
     <View>
       {/* No search field here: the dedicated Search tab owns search.
-          The sliders button still jumps there for filtered search. */}
+          The sliders button toggles the provider/tone/colour
+          filters below. */}
       <View style={styles.headerRow}>
         <View style={styles.titleBlock}>
-          <AppText variant="title" numberOfLines={1}>
-            Discover
-          </AppText>
+          <View style={styles.titleRow}>
+            <AppText variant="title" numberOfLines={1}>
+              Discover
+            </AppText>
+            {/* Identity gesture: a single accent dot beside the
+                wordmark, in the theme primary. */}
+            <View
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={[
+                styles.titleDot,
+                { backgroundColor: theme.colors.primary },
+              ]}
+            />
+          </View>
         </View>
         <IconButton
           icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
@@ -429,7 +506,7 @@ export function DiscoverScreen({ navigation }) {
                   ? 'Refresh feed'
                   : cursorError && wallpapers.length > 0
                   ? 'Retry loading more'
-                  : 'Retry for complete results'
+                  : 'Try again to load everything'
               }
               variant="glass"
               size="sm"
@@ -446,31 +523,80 @@ export function DiscoverScreen({ navigation }) {
         </GlassCard>
       )}
 
-      <GlassCard
-        variant="glass"
-        padding="sm"
-        onPress={() => navigation.navigate('Settings')}
-        accessibilityLabel="Open auto-rotation settings"
-        style={{ marginBottom: theme.spacing.sm }}
-      >
-        <View style={styles.badgeRow}>
-          <RefreshCw size={14} color={theme.colors.primary} />
-          <AppText variant="caption" style={{ marginLeft: 8, flex: 1 }}>
-            {automation?.enabled
-              ? `Auto-rotation on — every ${automation.intervalHours}h from ${
-                  automation.sourceType === 'category'
-                    ? `${automation.category} category`
-                    : automation.sourceType
-                }${
-                  automation.provider && automation.provider !== 'all'
-                    ? ` · ${automation.provider}`
-                    : ''
-                } (${automation.target})`
-              : 'Auto-rotation off — schedule wallpaper changes in Settings'}
-          </AppText>
-          <ChevronRight size={15} color={theme.colors.textSecondary} />
-        </View>
-      </GlassCard>
+      {rotationCardDismissed === false && (
+        <GlassCard
+          variant="glass"
+          padding="sm"
+          style={{ marginBottom: theme.spacing.sm }}
+        >
+          <View style={styles.badgeRow}>
+            <Pressable
+              onPress={() => navigation.navigate('Settings')}
+              accessibilityRole="button"
+              accessibilityLabel="Open auto-rotation settings"
+              style={({ pressed }) => [
+                styles.rotationCardMain,
+                pressed && styles.pressedDim,
+              ]}
+            >
+              <RefreshCw size={14} color={theme.colors.primary} />
+              <AppText variant="caption" style={{ marginLeft: 8, flex: 1 }}>
+                {automation?.enabled
+                  ? `Auto-rotation on — every ${automation.intervalHours}h from ${
+                      automation.sourceType === 'category'
+                        ? `${automation.category} category`
+                        : automation.sourceType
+                    }${
+                      automation.provider && automation.provider !== 'all'
+                        ? ` · ${automation.provider}`
+                        : ''
+                    } (${automation.target})`
+                  : 'Auto-rotation off — schedule wallpaper changes in Settings'}
+              </AppText>
+              <ChevronRight size={15} color={theme.colors.textSecondary} />
+            </Pressable>
+            <Pressable
+              onPress={dismissRotationCard}
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss auto-rotation card"
+              style={({ pressed }) => [
+                styles.dismissButton,
+                pressed && styles.pressedDim,
+              ]}
+            >
+              <X size={16} color={theme.colors.textSecondary} />
+            </Pressable>
+          </View>
+        </GlassCard>
+      )}
+
+      {longPressHintSeen === false &&
+        !loadingInitial &&
+        wallpapers.length > 0 && (
+          <GlassCard
+            variant="glass"
+            padding="sm"
+            style={{ marginBottom: theme.spacing.sm }}
+          >
+            <View style={styles.badgeRow}>
+              <AppText variant="caption" style={{ flex: 1 }}>
+                Tip: long-press a wallpaper for more options, like
+                applying, downloading or adding it to a collection.
+              </AppText>
+              <Pressable
+                onPress={dismissLongPressHint}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss long-press tip"
+                style={({ pressed }) => [
+                  styles.dismissButton,
+                  pressed && styles.pressedDim,
+                ]}
+              >
+                <X size={16} color={theme.colors.textSecondary} />
+              </Pressable>
+            </View>
+          </GlassCard>
+        )}
 
       {(loadingInitial || switchingFeed) && (
         <View accessibilityLabel="Loading wallpapers">
@@ -587,7 +713,13 @@ export function DiscoverScreen({ navigation }) {
         isFavorite={isFavorite}
         onToggleFavorite={item => isReady && toggleFavorite(item)}
         onPress={openDetails}
-        onLongPress={openWallpaperActions}
+        onLongPress={item => {
+          // Using the gesture retires the first-run tip.
+          if (longPressHintSeen === false) {
+            dismissLongPressHint();
+          }
+          openWallpaperActions(item);
+        }}
       />
 
       <ScrollTopFab visible={showScrollTop} onPress={scrollToTop} />
@@ -607,6 +739,34 @@ const styles = StyleSheet.create({
   },
   titleBlock: {
     flex: 1,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  titleDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginLeft: 7,
+    marginTop: 10,
+  },
+  rotationCardMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 48,
+  },
+  dismissButton: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -12,
+    marginVertical: -12,
+  },
+  pressedDim: {
+    opacity: 0.7,
   },
   eyebrow: {
     letterSpacing: 1.1,

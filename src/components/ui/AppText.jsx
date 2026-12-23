@@ -55,6 +55,7 @@ export function AppText({
   weight,
   size,
   align,
+  maxFontSizeMultiplier = 1.6,
   style,
   ...rest
 }) {
@@ -77,6 +78,7 @@ export function AppText({
 
   return (
     <Text
+      maxFontSizeMultiplier={maxFontSizeMultiplier}
       style={[
         styles.base,
         {

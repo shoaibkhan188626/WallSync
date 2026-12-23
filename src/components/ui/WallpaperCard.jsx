@@ -16,6 +16,9 @@ function WallpaperCardComponent({
 }) {
   const { theme } = useTheme();
   const { source, metadata } = wallpaper;
+  // Text/icons sit on the photo, so they use the overlay token
+  // (light in both themes), never the surface text colour.
+  const overlayText = theme.colors.overlayText;
 
   // Some provider preview URLs fail even though the original loads (e.g.
   // Openverse's thumbnail proxy returning HTTP 424 for Wikimedia items).
@@ -107,35 +110,21 @@ function WallpaperCardComponent({
           style={[StyleSheet.absoluteFill, styles.loadingPlaceholder]}
           accessibilityLabel="Loading wallpaper preview"
         >
-          <ActivityIndicator size="small" color="rgba(244, 245, 248, 0.7)" />
+          <ActivityIndicator
+            size="small"
+            color={theme.colors.overlayTextMuted ?? 'rgba(244, 245, 248, 0.72)'}
+          />
         </View>
       )}
 
+      {/* No provider badge on grid cards: the provider stays in
+          the accessibility label above and on Details. */}
       <View style={styles.topRow}>
-        <View
-          style={[
-            styles.providerBadge,
-            {
-              backgroundColor: 'rgba(9, 11, 16, 0.58)',
-              borderColor: 'rgba(255, 255, 255, 0.14)',
-              borderRadius: theme.radius.full,
-            },
-          ]}
-        >
-          <AppText
-            variant="label"
-            color="#F4F5F8"
-            style={styles.providerText}
-            numberOfLines={1}
-          >
-            {(source.provider || 'Wallpaper').toUpperCase()}
-          </AppText>
-        </View>
-
         {onToggleFavorite && (
           <Pressable
             onPress={() => onToggleFavorite(wallpaper.id)}
-            hitSlop={8}
+            // 36dp visual + 6dp hitSlop each side = 48dp target.
+            hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel={
               isFavorite ? 'Remove from favourites' : 'Add to favourites'
@@ -150,8 +139,8 @@ function WallpaperCardComponent({
             ]}
           >
             <Heart
-              size={14}
-              color={isFavorite ? theme.colors.danger : '#F4F5F8'}
+              size={16}
+              color={isFavorite ? theme.colors.danger : overlayText}
               fill={isFavorite ? theme.colors.danger : 'transparent'}
               strokeWidth={2.1}
             />
@@ -159,30 +148,22 @@ function WallpaperCardComponent({
         )}
       </View>
 
-      <View
-        style={[
-          styles.footer,
-          {
-            backgroundColor: 'rgba(9, 11, 16, 0.64)',
-            borderTopColor: 'rgba(255, 255, 255, 0.10)',
-          },
-        ]}
-      >
+      {/* Title over a soft scrim, no footer bar and no
+          photographer line (photographer/provider remain in the
+          accessibility label and on Details). No linear-gradient
+          library is available, so the scrim is three stacked
+          translucent bands that darken towards the bottom. */}
+      <View pointerEvents="none" style={styles.footer}>
+        <View style={[styles.scrimBand, styles.scrimTop]} />
+        <View style={[styles.scrimBand, styles.scrimMiddle]} />
+        <View style={[styles.scrimBand, styles.scrimBottom]} />
         <AppText
           variant="caption"
           weight="semibold"
-          color="#F4F5F8"
+          color={overlayText}
           numberOfLines={1}
         >
-          {metadata.title}
-        </AppText>
-        <AppText
-          variant="label"
-          color="rgba(244, 245, 248, 0.72)"
-          numberOfLines={1}
-          style={styles.photographer}
-        >
-          {source.photographer}
+          {metadata.title || 'Wallpaper'}
         </AppText>
       </View>
     </Pressable>
@@ -208,33 +189,40 @@ const styles = StyleSheet.create({
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
     padding: 10,
-  },
-  providerBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderWidth: 1,
-  },
-  providerText: {
-    fontSize: 12,
-    letterSpacing: 0.8,
+    // Keeps the title scrim at the bottom even when the card has
+    // no favourite button.
+    minHeight: 56,
   },
   favoriteBtn: {
-    width: 30,
-    height: 30,
+    width: 36,
+    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
   },
   footer: {
     paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 30,
+    paddingBottom: 10,
   },
-  photographer: {
-    fontSize: 12,
-    marginTop: 2,
-    fontWeight: '400',
+  scrimBand: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  scrimTop: {
+    top: 0,
+    backgroundColor: 'rgba(9, 11, 16, 0.12)',
+  },
+  scrimMiddle: {
+    top: '38%',
+    backgroundColor: 'rgba(9, 11, 16, 0.18)',
+  },
+  scrimBottom: {
+    top: '68%',
+    backgroundColor: 'rgba(9, 11, 16, 0.26)',
   },
 });
