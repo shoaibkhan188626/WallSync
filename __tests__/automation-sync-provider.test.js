@@ -13,8 +13,12 @@ import {
   useAutomationSync,
 } from '../src/features/automation/AutomationSyncProvider';
 import {
+  cancelAutomation,
   loadAutomationResult,
+  loadCategoryLastGood,
+  rotateNow,
   saveAutomation,
+  saveCategoryLastGood,
   syncAutomation,
 } from '../src/services/automationService';
 import {
@@ -42,6 +46,11 @@ const mockConfig = {
   provider: 'all',
 };
 
+// Stateful native-scheduler stand-in (WS80): syncAutomation
+// installs/cancels exactly like the real service, and
+// cancelAutomation suspends periodic work without touching
+// saved prefs. Tests assert what native would execute.
+const mockScheduler = { installed: null, cancels: 0 };
 jest.mock('../src/services/automationService', () => ({
   loadAutomation: jest.fn(async () => ({ ...mockConfig })),
   loadAutomationResult: jest.fn(async () => ({
@@ -53,16 +62,30 @@ jest.mock('../src/services/automationService', () => ({
   syncAutomation: jest.fn(async (config, context) => {
     const { buildAutomationPayload } = require('../src/utils/automation');
     const { API_BASE_URL } = require('../src/config/api');
+    const payload = buildAutomationPayload(config, {
+      ...context,
+      apiBaseUrl: API_BASE_URL,
+    });
+    if (config.enabled) {
+      mockScheduler.installed = { config, payload };
+    } else {
+      mockScheduler.installed = null;
+    }
     return {
       config,
-      payload: buildAutomationPayload(config, {
-        ...context,
-        apiBaseUrl: API_BASE_URL,
-      }),
+      payload,
       validation: { valid: true, errors: [], warnings: [] },
-      synced: true,
+      synced: Boolean(config.enabled),
+      reason: config.enabled ? undefined : 'disabled',
     };
   }),
+  cancelAutomation: jest.fn(async () => {
+    mockScheduler.installed = null;
+    mockScheduler.cancels += 1;
+    return { cancelled: true };
+  }),
+  loadCategoryLastGood: jest.fn(async () => ({})),
+  saveCategoryLastGood: jest.fn(async () => ({})),
   rotateNow: jest.fn(async () => ({})),
   getAutomationStatus: jest.fn(async () => null),
 }));
@@ -163,6 +186,8 @@ describe('WS62 automation sync survives panel collapse', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    mockScheduler.installed = null;
+    mockScheduler.cancels = 0;
     syncApi = null;
     subscribeVaultManifest.mockImplementation(() => () => {});
     loadAutomationResult.mockImplementation(async () => ({
@@ -450,6 +475,319 @@ describe('WS62 automation sync survives panel collapse', () => {
       'cat2',
     ]);
     expect(finalContext.vaultManifest.a.fileUri).toBe('file:///vault/a.jpg');
+    // Claude minor: finish message sits in a polite live region
+    // so TalkBack announces vault completion.
+    const liveRegions = renderer.root.findAllByProps({
+      accessibilityLiveRegion: 'polite',
+    });
+    expect(liveRegions.length).toBeGreaterThan(0);
+    const liveText = liveRegions
+      .flatMap(node =>
+        node.findAll(child => typeof child.props?.children === 'string'),
+      )
+      .map(node => node.props.children)
+      .join(' ');
+    expect(liveText).toMatch(/Downloaded 1/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+
+  // --- WS80: incompatible change while pending/failed suspends native ---
+  const deferredFetch = () => {
+    let resolve;
+    let reject;
+    fetchDiscoverWallpapers.mockImplementationOnce(
+      () =>
+        new Promise((res, rej) => {
+          resolve = res;
+          reject = rej;
+        }),
+    );
+    return {
+      resolve: value => resolve(value),
+      reject: error => reject(error),
+    };
+  };
+
+  test('WS80 favourites -> failing category suspends, recovery installs requested', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+
+    const pending = deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    // Obsolete favourites schedule cancelled immediately; saved
+    // prefs carry the requested config; explicit pending state.
+    expect(cancelAutomation).toHaveBeenCalled();
+    expect(mockScheduler.installed).toBeNull();
+    expect(saveAutomation).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceType: 'category', enabled: true }),
+    );
+    expect(syncApi.syncState).toEqual({
+      status: 'pending',
+      nativeSuspended: true,
+    });
+
+    await ReactTestRenderer.act(async () =>
+      pending.reject(new Error('offline')),
+    );
+    expect(syncApi.syncState).toEqual({
+      status: 'failed',
+      nativeSuspended: true,
+    });
+    expect(syncApi.message).toMatch(/previous schedule stays paused/);
+    expect(mockScheduler.installed).toBeNull();
+
+    // Recovery: re-applying retries; success installs requested
+    // config and reconciles the message (WS82).
+    fetchDiscoverWallpapers.mockResolvedValueOnce(okFetch(['cat9']));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('category');
+    expect(mockScheduler.installed.payload.snapshotUrls).toEqual([
+      'https://example.org/cat9-full.jpg',
+    ]);
+    expect(syncApi.syncState).toEqual({
+      status: 'synced',
+      nativeSuspended: false,
+    });
+    expect(syncApi.message).toMatch(/Auto-rotation synced/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS80 category A -> failing B suspends A, recovery installs B', async () => {
+    loadCategory();
+    fetchDiscoverWallpapers.mockResolvedValueOnce(okFetch(['nature1']));
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.config.category).toBe('nature');
+
+    const pending = deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig({ category: 'space' }));
+    });
+    expect(mockScheduler.installed).toBeNull();
+    await ReactTestRenderer.act(async () =>
+      pending.reject(new Error('offline')),
+    );
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+    expect(mockScheduler.installed).toBeNull();
+
+    fetchDiscoverWallpapers.mockResolvedValueOnce(okFetch(['space1']));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig({ category: 'space' }));
+    });
+    await advance(700);
+    expect(mockScheduler.installed.config.category).toBe('space');
+    expect(mockScheduler.installed.payload.snapshotUrls).toEqual([
+      'https://example.org/space1-full.jpg',
+    ]);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS80 target both -> home-only while pending suspends and installs home', async () => {
+    loadCategory();
+    const pending = deferredFetch();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    // Cold start, same saved config: native preserved, not suspended.
+    expect(cancelAutomation).not.toHaveBeenCalled();
+    expect(syncApi.syncState).toEqual({
+      status: 'pending',
+      nativeSuspended: false,
+    });
+
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig({ target: 'home' }));
+    });
+    expect(cancelAutomation).toHaveBeenCalled();
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+
+    await ReactTestRenderer.act(async () => pending.resolve(okFetch(['cat1'])));
+    await advance(700);
+    expect(mockScheduler.installed.config.target).toBe('home');
+    expect(syncApi.syncState.status).toBe('synced');
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS80 wifi/charging constraint change while pending suspends', async () => {
+    loadCategory();
+    const pending = deferredFetch();
+    const renderer = await renderTree(['a'], false);
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(
+        categoryConfig({ wifiOnly: true, chargingOnly: true }),
+      );
+    });
+    expect(cancelAutomation).toHaveBeenCalled();
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState).toEqual({
+      status: 'pending',
+      nativeSuspended: true,
+    });
+
+    await ReactTestRenderer.act(async () => pending.resolve(okFetch(['cat1'])));
+    await advance(700);
+    expect(mockScheduler.installed.config).toMatchObject({
+      wifiOnly: true,
+      chargingOnly: true,
+    });
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS80 first enable with failing category suspends and stays pending', async () => {
+    loadAutomationResult.mockResolvedValueOnce({
+      config: { ...mockConfig, enabled: false },
+      status: 'ready',
+      error: null,
+    });
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).toBeNull();
+
+    const pending = deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig({ enabled: true }));
+    });
+    expect(cancelAutomation).toHaveBeenCalled();
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+    await ReactTestRenderer.act(async () =>
+      pending.reject(new Error('offline')),
+    );
+    expect(syncApi.syncState).toEqual({
+      status: 'failed',
+      nativeSuspended: true,
+    });
+    expect(mockScheduler.installed).toBeNull();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS80 same-config refresh preserves native while pending/failed', async () => {
+    loadCategory();
+    const pending = deferredFetch();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    // Cold start with the saved config: preserved, not suspended.
+    expect(cancelAutomation).not.toHaveBeenCalled();
+    expect(syncApi.syncState).toEqual({
+      status: 'pending',
+      nativeSuspended: false,
+    });
+
+    // Re-applying the exact same config is a refresh, not an
+    // incompatible change: native keeps executing this config.
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    expect(cancelAutomation).not.toHaveBeenCalled();
+    expect(syncApi.syncState.nativeSuspended).toBe(false);
+
+    await ReactTestRenderer.act(async () =>
+      pending.reject(new Error('offline')),
+    );
+    expect(cancelAutomation).not.toHaveBeenCalled();
+    expect(syncApi.syncState).toEqual({
+      status: 'failed',
+      nativeSuspended: false,
+    });
+    expect(syncApi.message).toMatch(/keeping the previous rotation list/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS80 disable cancels immediately even while fetch pending', async () => {
+    loadCategory();
+    const pending = deferredFetch();
+    const renderer = await renderTree(['a'], false);
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig({ enabled: false }));
+    });
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState).toEqual({
+      status: 'disabled',
+      nativeSuspended: false,
+    });
+    expect(syncApi.message).toMatch(/Auto-rotation is off/);
+    await ReactTestRenderer.act(async () => pending.resolve(okFetch(['cat1'])));
+    await advance(2000);
+    expect(mockScheduler.installed).toBeNull();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS80 persisted last-good installs offline settings after restart', async () => {
+    loadCategory();
+    loadCategoryLastGood.mockResolvedValueOnce({
+      'nature|all': [wallpaper('saved1')],
+    });
+    fetchDiscoverWallpapers.mockRejectedValueOnce(new Error('offline'));
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('category');
+    expect(mockScheduler.installed.payload.snapshotUrls).toEqual([
+      'https://example.org/saved1-full.jpg',
+    ]);
+    expect(cancelAutomation).not.toHaveBeenCalled();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS80 successful fetch persists last-good for offline restart', async () => {
+    loadCategory();
+    fetchDiscoverWallpapers.mockResolvedValueOnce(okFetch(['cat7']));
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(saveCategoryLastGood).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'nature|all': [expect.objectContaining({ id: 'cat7' })],
+      }),
+    );
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS81 Rotate Now readiness regardless of enabled ---
+  test('WS81 Rotate Now blocked while category pending even when disabled', async () => {
+    loadAutomationResult.mockResolvedValueOnce({
+      config: categoryConfig({ enabled: false }),
+      status: 'ready',
+      error: null,
+    });
+    const pending = deferredFetch();
+    const renderer = await renderTree(['a'], false);
+    await ReactTestRenderer.act(async () => {
+      await syncApi.handleRotateNow();
+    });
+    expect(rotateNow).not.toHaveBeenCalled();
+    expect(syncApi.message).toMatch(/still loading/);
+
+    await ReactTestRenderer.act(async () => pending.resolve(okFetch(['cat1'])));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.handleRotateNow();
+    });
+    expect(rotateNow).toHaveBeenCalled();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS81 Rotate Now blocked on failed category even when disabled', async () => {
+    loadAutomationResult.mockResolvedValueOnce({
+      config: categoryConfig({ enabled: false }),
+      status: 'ready',
+      error: null,
+    });
+    fetchDiscoverWallpapers.mockRejectedValueOnce(new Error('offline'));
+    const renderer = await renderTree(['a'], false);
+    await advance(100);
+    expect(syncApi.categorySnapshotStatus).toBe('failed');
+    fetchDiscoverWallpapers.mockImplementationOnce(
+      () => new Promise(() => {}),
+    );
+    await ReactTestRenderer.act(async () => {
+      await syncApi.handleRotateNow();
+    });
+    expect(rotateNow).not.toHaveBeenCalled();
+    expect(syncApi.message).toMatch(/Could not load category/);
     await ReactTestRenderer.act(async () => renderer.unmount());
   });
 

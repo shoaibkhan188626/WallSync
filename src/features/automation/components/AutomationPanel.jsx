@@ -115,6 +115,7 @@ function AutomationPanelControls() {
     loaded,
     loadError,
     categorySnapshotStatus,
+    syncState,
     message,
     status,
     rotating,
@@ -362,9 +363,9 @@ function AutomationPanelControls() {
         config.sourceType === 'category' &&
         categorySnapshotStatus === 'failed' && (
           <AppText variant="caption" color="danger" style={{ marginTop: theme.spacing.sm }}>
-            Could not load category wallpapers — keeping the previous
-            rotation list. It will retry when the app returns to the
-            foreground.
+            {syncState?.nativeSuspended
+              ? 'Could not load category wallpapers — the previous schedule stays paused so it cannot run the old settings. It will retry when the app returns to the foreground.'
+              : 'Could not load category wallpapers — keeping the previous rotation list. It will retry when the app returns to the foreground.'}
           </AppText>
         )}
       {Boolean(message) && (

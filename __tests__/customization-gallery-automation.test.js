@@ -188,6 +188,57 @@ describe('Phase 7 automation logic', () => {
     await expect(svc.rotateNow({ sourceType: 'favourites' }, { favoriteWallpapers: [] }))
       .rejects.toMatchObject({ code: 'AUTOMATION_INVALID' });
   });
+
+  test('WS80 cancelAutomation suspends native without touching saved prefs', async () => {
+    const store = {};
+    const storage = {
+      getItem: async k => store[k] ?? null,
+      setItem: async (k, v) => { store[k] = v; },
+    };
+    const nativeModule = {
+      schedule: jest.fn(async () => true),
+      cancel: jest.fn(async () => true),
+      rotateNow: jest.fn(async () => true),
+      getStatus: jest.fn(async () => null),
+    };
+    const svc = createAutomationService({
+      storage, nativeModule, platformOS: 'android', apiBaseUrl: 'https://api.example.org',
+    });
+    await svc.saveAutomation({ enabled: true, sourceType: 'category', category: 'space' });
+    await expect(svc.cancelAutomation()).resolves.toEqual({ cancelled: true });
+    expect(nativeModule.cancel).toHaveBeenCalledTimes(1);
+    // Saved requested config survives suspension for recovery.
+    await expect(svc.loadAutomation()).resolves.toMatchObject({
+      enabled: true, sourceType: 'category', category: 'space',
+    });
+  });
+
+  test('WS80 category last-good persists per category|provider, sanitized', async () => {
+    const store = {};
+    const storage = {
+      getItem: async k => store[k] ?? null,
+      setItem: async (k, v) => { store[k] = v; },
+    };
+    const svc = createAutomationService({
+      storage, nativeModule: null, platformOS: 'android', apiBaseUrl: '',
+    });
+    await svc.saveCategoryLastGood({
+      'nature|all': [
+        { id: 'n1', source: { provider: 'nasa', originalUrl: 'https://x/n1.jpg', previewUrl: 'https://x/n1p.jpg' }, metadata: { title: 'N1', dominantColor: '#123456' } },
+        { id: 'bad', source: {} },
+        'junk',
+      ],
+      'space|nasa': [],
+    });
+    const loaded = await svc.loadCategoryLastGood();
+    expect(Object.keys(loaded)).toEqual(['nature|all']);
+    expect(loaded['nature|all']).toHaveLength(1);
+    expect(loaded['nature|all'][0]).toMatchObject({
+      id: 'n1',
+      source: { provider: 'nasa', originalUrl: 'https://x/n1.jpg' },
+      metadata: { title: 'N1' },
+    });
+  });
 });
 
 describe('reserved point 1', () => {

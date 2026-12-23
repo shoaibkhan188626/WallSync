@@ -300,11 +300,16 @@ export function VaultPanel({ onStatusChange } = {}) {
           Favourite some wallpapers first — the vault stores copies of those.
         </AppText>
       )}
-      {Boolean(message) && (
-        <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
-          {message}
-        </AppText>
-      )}
+      {/* Persistent polite live region: TalkBack announces the
+          finish/failure message when it appears, even though
+          progress itself is only visual. */}
+      <View accessibilityLiveRegion="polite">
+        {Boolean(message) && (
+          <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
+            {message}
+          </AppText>
+        )}
+      </View>
     </GlassCard>
   );
 }

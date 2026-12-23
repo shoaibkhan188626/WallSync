@@ -14,6 +14,8 @@ import {
 } from '../utils/automation';
 
 export const AUTOMATION_STORAGE_KEY = '@wallsync/automation_v1';
+export const AUTOMATION_CATEGORY_LAST_GOOD_KEY =
+  '@wallsync/automation_category_last_good_v1';
 
 // Factory for unit tests; default instance below binds the storage module, the
 // real native module and the API base URL from JS config.
@@ -65,6 +67,99 @@ export function createAutomationService({
     return cfg;
   }
 
+  // Last-known-good live-category items, keyed by
+  // `category|provider` (WS80). Persisted so a settings change
+  // made offline — or after an app restart — can still install
+  // the requested config with that selection's own snapshot
+  // instead of suspending native work until the network returns.
+  // Only the fields the payload builder needs are kept, and only
+  // items with a usable image URL survive a round-trip.
+  function sanitizeCategoryItems(items) {
+    if (!Array.isArray(items)) {
+      return [];
+    }
+    return items
+      .filter(
+        item =>
+          item &&
+          typeof item === 'object' &&
+          typeof item.id === 'string' &&
+          item.source &&
+          typeof item.source === 'object' &&
+          (typeof item.source.originalUrl === 'string' ||
+            typeof item.source.previewUrl === 'string'),
+      )
+      .slice(0, 20)
+      .map(item => ({
+        id: item.id,
+        source: {
+          provider:
+            typeof item.source.provider === 'string'
+              ? item.source.provider
+              : null,
+          previewUrl:
+            typeof item.source.previewUrl === 'string'
+              ? item.source.previewUrl
+              : null,
+          originalUrl:
+            typeof item.source.originalUrl === 'string'
+              ? item.source.originalUrl
+              : null,
+        },
+        license:
+          item.license && typeof item.license === 'object'
+            ? item.license
+            : null,
+        metadata:
+          item.metadata && typeof item.metadata === 'object'
+            ? {
+                title:
+                  typeof item.metadata.title === 'string'
+                    ? item.metadata.title
+                    : null,
+                dominantColor:
+                  typeof item.metadata.dominantColor === 'string'
+                    ? item.metadata.dominantColor
+                    : null,
+              }
+            : null,
+      }));
+  }
+
+  async function loadCategoryLastGood() {
+    const stored = await readStoredJSON(
+      storage,
+      AUTOMATION_CATEGORY_LAST_GOOD_KEY,
+      {},
+      isPlainStoredObject,
+    );
+    const out = {};
+    for (const [key, items] of Object.entries(stored || {})) {
+      const sanitized = sanitizeCategoryItems(items);
+      if (sanitized.length > 0) {
+        out[key] = sanitized;
+      }
+    }
+    return out;
+  }
+
+  async function saveCategoryLastGood(lastGoodByKey) {
+    const out = {};
+    for (const [key, items] of Object.entries(lastGoodByKey || {})) {
+      const sanitized = sanitizeCategoryItems(items);
+      if (sanitized.length > 0) {
+        out[key] = sanitized;
+      }
+    }
+    await writeStoredJSON(
+      storage,
+      AUTOMATION_CATEGORY_LAST_GOOD_KEY,
+      out,
+      isPlainStoredObject,
+    );
+    return out;
+  }
+
   const nativeReady = () =>
     platformOS === 'android' &&
     nativeModule &&
@@ -92,6 +187,20 @@ export function createAutomationService({
       synced: false,
       reason: cfg.enabled ? 'invalid' : 'disabled',
     };
+  }
+
+  // Suspend native periodic work without touching saved prefs
+  // (WS80): a settings change whose category snapshot is not
+  // ready yet must not leave the previous, now-obsolete config
+  // executing. The requested config stays saved and is installed
+  // once its snapshot is ready. Cancellation is separate from
+  // snapshot readiness (WS81) — this never reads or writes config.
+  async function cancelAutomation() {
+    if (!nativeReady() || typeof nativeModule.cancel !== 'function') {
+      return { cancelled: false, reason: 'native-unavailable' };
+    }
+    await nativeModule.cancel();
+    return { cancelled: true };
   }
 
   // Rotate once, right now, using the current config even if periodic
@@ -131,6 +240,9 @@ export function createAutomationService({
     loadAutomationResult,
     saveAutomation,
     syncAutomation,
+    cancelAutomation,
+    loadCategoryLastGood,
+    saveCategoryLastGood,
     rotateNow,
     getAutomationStatus,
   };
@@ -147,5 +259,8 @@ export const loadAutomation = defaultService.loadAutomation;
 export const loadAutomationResult = defaultService.loadAutomationResult;
 export const saveAutomation = defaultService.saveAutomation;
 export const syncAutomation = defaultService.syncAutomation;
+export const cancelAutomation = defaultService.cancelAutomation;
+export const loadCategoryLastGood = defaultService.loadCategoryLastGood;
+export const saveCategoryLastGood = defaultService.saveCategoryLastGood;
 export const rotateNow = defaultService.rotateNow;
 export const getAutomationStatus = defaultService.getAutomationStatus;

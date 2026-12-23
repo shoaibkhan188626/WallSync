@@ -20,11 +20,14 @@ import {
   subscribeVaultManifest,
 } from '../../services/vaultService';
 import {
+  cancelAutomation,
   getAutomationStatus,
   loadAutomation,
   loadAutomationResult,
+  loadCategoryLastGood,
   rotateNow,
   saveAutomation,
+  saveCategoryLastGood,
   syncAutomation,
 } from '../../services/automationService';
 import { AutomationSyncContext } from './AutomationSyncContext';
@@ -80,8 +83,8 @@ function snapshotForConfig(cfg, categorySnapshot, lastGoodByKey) {
  * the previous good offline list stored natively — so sync waits
  * (or keeps pushing the non-empty last-good list).
  */
-function canPushPayload(cfg, payloadToPush, categorySnapshot, lastGoodByKey) {
-  if (!cfg.enabled || cfg.sourceType !== 'category') {
+function snapshotReady(cfg, payloadToPush, categorySnapshot, lastGoodByKey) {
+  if (cfg.sourceType !== 'category') {
     return true;
   }
   if ((payloadToPush.snapshotUrls || []).length > 0) {
@@ -89,6 +92,27 @@ function canPushPayload(cfg, payloadToPush, categorySnapshot, lastGoodByKey) {
   }
   const snapshot = snapshotForConfig(cfg, categorySnapshot, lastGoodByKey);
   return snapshot.status === 'ready' && snapshot.items.length === 0;
+}
+
+function canPushPayload(cfg, payloadToPush, categorySnapshot, lastGoodByKey) {
+  // Periodic sync only: a disabled config may always be pushed
+  // (it cancels native work). Manual Rotate Now uses
+  // snapshotReady directly so readiness applies whether or not
+  // periodic rotation is enabled (WS81).
+  return (
+    !cfg.enabled ||
+    snapshotReady(cfg, payloadToPush, categorySnapshot, lastGoodByKey)
+  );
+}
+
+// Everything that changes what native executes, except `enabled`
+// itself. Two configs with the same signature are the same
+// rotation; any difference (source, category, provider, target,
+// interval, constraints, mode, ...) makes the previously
+// installed native schedule obsolete (WS80).
+function configSignature(cfg) {
+  const { enabled, ...rest } = normalizeAutomation(cfg);
+  return JSON.stringify(rest);
 }
 
 export function AutomationSyncProvider({ children }) {
@@ -125,6 +149,111 @@ export function AutomationSyncProvider({ children }) {
     status: 'idle',
   });
   const lastGoodCategoryItemsRef = useRef({});
+  const [lastGoodByKey, setLastGoodByKey] = useState({});
+  const [syncRetryNonce, setSyncRetryNonce] = useState(0);
+  // Explicit sync state (WS82): status is
+  // 'idle' | 'pending' | 'failed' | 'synced' | 'disabled' |
+  // 'unavailable'. nativeSuspended distinguishes "previous
+  // schedule paused because it no longer matches the saved
+  // config" (WS80) from "same config, previous list preserved
+  // while a refresh is pending/failed". Pending/retry messages
+  // are reconciled from this state when sync later succeeds or
+  // fails automatically.
+  const [syncState, setSyncState] = useState({
+    status: 'idle',
+    nativeSuspended: false,
+  });
+  const syncStateRef = useRef(syncState);
+  const updateSyncState = useCallback(next => {
+    syncStateRef.current = next;
+    setSyncState(next);
+  }, []);
+  // Signature of the config last installed natively (null =
+  // unknown/none), and of the config native work was suspended
+  // for, so suspension happens once per requested config.
+  const installedSignatureRef = useRef(null);
+  const suspendedForRef = useRef(null);
+
+  const persistLastGood = useCallback(() => {
+    if (typeof saveCategoryLastGood === 'function') {
+      saveCategoryLastGood(lastGoodCategoryItemsRef.current).catch(() => {});
+    }
+  }, []);
+
+  // WS80: cancel native periodic work so an obsolete config
+  // cannot keep executing while the requested config's category
+  // snapshot is pending/failed. Saved prefs are untouched; the
+  // requested config installs on recovery.
+  const suspendNative = useCallback(
+    async (cfg, snapshotStatus) => {
+      const signature = configSignature(cfg);
+      const alreadySuspended = suspendedForRef.current === signature;
+      suspendedForRef.current = signature;
+      installedSignatureRef.current = null;
+      lastSyncedSignatureRef.current = '';
+      updateSyncState({
+        status: snapshotStatus === 'failed' ? 'failed' : 'pending',
+        nativeSuspended: true,
+      });
+      if (!alreadySuspended && typeof cancelAutomation === 'function') {
+        try {
+          await cancelAutomation();
+        } catch {
+          // State already records the suspension intent; the
+          // debounced effect retries cancellation while pending.
+          suspendedForRef.current = null;
+        }
+      }
+    },
+    [updateSyncState],
+  );
+
+  // Reconcile a completed sync attempt with any pending/retry
+  // message (WS82): automatic success replaces "will sync when…"
+  // with the synced outcome; failure replaces it with the retry
+  // state instead of leaving a stale promise on screen.
+  const reconcileSyncResult = useCallback(
+    (cfg, result) => {
+      const wasWaiting = ['pending', 'failed'].includes(
+        syncStateRef.current.status,
+      );
+      if (!cfg.enabled) {
+        installedSignatureRef.current = null;
+        suspendedForRef.current = null;
+        updateSyncState({ status: 'disabled', nativeSuspended: false });
+        return;
+      }
+      if (result?.synced) {
+        installedSignatureRef.current = configSignature(cfg);
+        suspendedForRef.current = null;
+        updateSyncState({ status: 'synced', nativeSuspended: false });
+        if (wasWaiting) {
+          setMessage(
+            result.validation?.warnings?.[0] ||
+              `Auto-rotation synced — rotating every ${cfg.intervalHours}h via WorkManager.`,
+          );
+        }
+      } else if (result?.reason === 'invalid') {
+        installedSignatureRef.current = null;
+        suspendedForRef.current = null;
+        updateSyncState({ status: 'failed', nativeSuspended: true });
+        if (wasWaiting && result.validation?.errors?.[0]) {
+          setMessage(result.validation.errors[0]);
+        }
+      } else {
+        updateSyncState({
+          status: 'unavailable',
+          nativeSuspended: syncStateRef.current.nativeSuspended,
+        });
+        if (wasWaiting) {
+          setMessage(
+            'Saved. Native scheduler unavailable — rebuild the Android app.',
+          );
+        }
+      }
+    },
+    [updateSyncState],
+  );
 
   // Vault manifest drives file:// preference in snapshot URLs;
   // subscribe so vault sync/clear updates payloads live, even
@@ -158,6 +287,55 @@ export function AutomationSyncProvider({ children }) {
       items: lastGoodCategoryItemsRef.current[key] || [],
       status: 'pending',
     });
+    // WS80/WS82: while this fetch is pending with no last-good
+    // list, native may only keep executing if it already runs
+    // exactly this config (same-config refresh). A different
+    // installed config is obsolete and is suspended; an unknown
+    // installed state at cold start is treated as the saved
+    // config (it was installed by the previous session).
+    if (
+      config.enabled &&
+      !(lastGoodCategoryItemsRef.current[key] || []).length
+    ) {
+      const signature = configSignature(config);
+      if (
+        installedSignatureRef.current &&
+        installedSignatureRef.current !== signature
+      ) {
+        suspendNative(config, 'pending');
+      } else if (suspendedForRef.current === signature) {
+        updateSyncState({ status: 'pending', nativeSuspended: true });
+      } else if (
+        !['synced', 'disabled', 'unavailable'].includes(
+          syncStateRef.current.status,
+        ) ||
+        installedSignatureRef.current === signature
+      ) {
+        updateSyncState({ status: 'pending', nativeSuspended: false });
+      }
+    }
+    const markFailed = () => {
+      setCategorySnapshot({
+        key,
+        items: lastGoodCategoryItemsRef.current[key] || [],
+        status: 'failed',
+      });
+      // WS82: a pending promise reconciles to the failure/retry
+      // state; it never stays "will sync when…" after failure.
+      if (
+        config.enabled &&
+        !(lastGoodCategoryItemsRef.current[key] || []).length
+      ) {
+        const suspended =
+          suspendedForRef.current === configSignature(config);
+        updateSyncState({ status: 'failed', nativeSuspended: suspended });
+        setMessage(
+          suspended
+            ? 'Saved. Could not load category wallpapers yet — the previous schedule stays paused and it will retry.'
+            : 'Could not load category wallpapers — keeping the previous rotation list. It will retry when the app returns to the foreground.',
+        );
+      }
+    };
     fetchDiscoverWallpapers({
       category: config.category,
       provider: config.provider,
@@ -173,11 +351,7 @@ export function AutomationSyncProvider({ children }) {
         // mark the snapshot failed so sync stays gated (or keeps
         // syncing the last-good list) instead of clearing native.
         if (result.isOfflineFallback || result.fetchFailed) {
-          setCategorySnapshot({
-            key,
-            items: lastGoodCategoryItemsRef.current[key] || [],
-            status: 'failed',
-          });
+          markFailed();
           return;
         }
         const items = Array.isArray(result.items) ? result.items : [];
@@ -186,26 +360,30 @@ export function AutomationSyncProvider({ children }) {
         } else {
           delete lastGoodCategoryItemsRef.current[key];
         }
+        setLastGoodByKey({ ...lastGoodCategoryItemsRef.current });
+        persistLastGood();
         setCategorySnapshot({ key, items, status: 'ready' });
       })
       .catch(() => {
         if (!cancelled) {
-          setCategorySnapshot({
-            key,
-            items: lastGoodCategoryItemsRef.current[key] || [],
-            status: 'failed',
-          });
+          markFailed();
         }
       });
     return () => {
       cancelled = true;
     };
+    // config is read for the enabled/signature checks above; the
+    // fetch itself is keyed by source/category/provider/nonce.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     loaded,
     config.sourceType,
     config.category,
     config.provider,
     categoryFetchNonce,
+    suspendNative,
+    updateSyncState,
+    persistLastGood,
   ]);
 
   const context = useMemo(
@@ -219,7 +397,7 @@ export function AutomationSyncProvider({ children }) {
       categoryWallpapers: snapshotForConfig(
         config,
         categorySnapshot,
-        lastGoodCategoryItemsRef.current,
+        lastGoodByKey,
       ).items,
     }),
     [
@@ -230,6 +408,7 @@ export function AutomationSyncProvider({ children }) {
       vaultManifest,
       categorySnapshot,
       config,
+      lastGoodByKey,
     ],
   );
 
@@ -308,12 +487,21 @@ export function AutomationSyncProvider({ children }) {
         lastGoodCategoryItemsRef.current,
       )
     ) {
+      // WS80: never leave a different installed config executing
+      // while this one waits for its snapshot.
+      if (
+        installedSignatureRef.current &&
+        installedSignatureRef.current !== configSignature(cfg)
+      ) {
+        await suspendNative(cfg, snapshot.status);
+      }
       return false;
     }
     const result = await syncAutomation(cfg, syncContext);
     lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+    reconcileSyncResult(cfg, result);
     return true;
-  }, []);
+  }, [suspendNative, reconcileSyncResult]);
 
   useEffect(() => {
     let cancelled = false;
@@ -324,10 +512,21 @@ export function AutomationSyncProvider({ children }) {
         // config must never be saved over unseen saved data.
         // Mocks/older services without the result API fall back to
         // the plain load.
-        const result =
+        const [result, persistedLastGood] = await Promise.all([
           typeof loadAutomationResult === 'function'
-            ? await loadAutomationResult()
-            : { config: await loadAutomation(), status: 'ready' };
+            ? loadAutomationResult()
+            : loadAutomation().then(loadedConfig => ({ config: loadedConfig, status: 'ready' })),
+          // WS80: persisted last-good snapshots let offline
+          // settings install immediately after a restart.
+          typeof loadCategoryLastGood === 'function'
+            ? loadCategoryLastGood().catch(() => ({}))
+            : Promise.resolve({}),
+        ]);
+        lastGoodCategoryItemsRef.current = {
+          ...(persistedLastGood || {}),
+          ...lastGoodCategoryItemsRef.current,
+        };
+        setLastGoodByKey({ ...lastGoodCategoryItemsRef.current });
         if (cancelled) return;
         if (result.status === 'failed') {
           setLoadError(
@@ -370,16 +569,20 @@ export function AutomationSyncProvider({ children }) {
   // foreground (offline start, then connectivity returns) instead
   // of staying gated until a category switch or restart.
   useEffect(() => {
-    if (categorySnapshot.status !== 'failed') {
+    if (
+      categorySnapshot.status !== 'failed' &&
+      syncState.status !== 'failed'
+    ) {
       return undefined;
     }
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') {
         setCategoryFetchNonce(nonce => nonce + 1);
+        setSyncRetryNonce(nonce => nonce + 1);
       }
     });
     return () => subscription.remove();
-  }, [categorySnapshot.status]);
+  }, [categorySnapshot.status, syncState.status]);
 
   const applyConfig = useCallback(
     async next => {
@@ -407,30 +610,52 @@ export function AutomationSyncProvider({ children }) {
           lastGoodCategoryItemsRef.current,
         )
       ) {
-        // Category snapshot pending/failed with no last-good list:
-        // save the config, but do not push an empty snapshot over
-        // the native one. The debounced effect syncs once the
-        // fetch settles; a failed fetch retries now.
+        // Category snapshot pending/failed with no last-good
+        // list: save the requested config, but do not push an
+        // empty snapshot. WS80: only a same-config refresh may
+        // leave native executing (it already runs exactly this
+        // config, with its previous list). Any incompatible
+        // change — source/category/provider/target/interval/
+        // constraints, or first enable — suspends native work
+        // immediately so the obsolete config cannot run; the
+        // saved config installs on recovery. Disable never
+        // reaches here (disabled configs always push/cancel).
         await saveAutomation(normalized);
         const snapshot = snapshotForConfig(
           normalized,
           categorySnapshot,
           lastGoodCategoryItemsRef.current,
         );
-        if (snapshot.status === 'failed') {
-          setCategoryFetchNonce(nonce => nonce + 1);
+        const signature = configSignature(normalized);
+        const sameConfigRefresh =
+          (config.enabled && configSignature(config) === signature) ||
+          installedSignatureRef.current === signature;
+        if (sameConfigRefresh && suspendedForRef.current !== signature) {
+          updateSyncState({
+            status: snapshot.status === 'failed' ? 'failed' : 'pending',
+            nativeSuspended: false,
+          });
           setMessage(
-            'Saved. Could not load category wallpapers yet — keeping the previous rotation list and retrying.',
+            snapshot.status === 'failed'
+              ? 'Saved. Could not load category wallpapers yet — keeping the previous rotation list and retrying.'
+              : 'Saved. Auto-rotation will sync when the category wallpapers load.',
           );
         } else {
+          await suspendNative(normalized, snapshot.status);
           setMessage(
-            'Saved. Auto-rotation will sync when the category wallpapers load.',
+            snapshot.status === 'failed'
+              ? 'Saved. Could not load category wallpapers yet — the previous schedule stays paused and it will retry.'
+              : 'Saved. Previous schedule paused — auto-rotation will sync when the category wallpapers load.',
           );
+        }
+        if (snapshot.status === 'failed') {
+          setCategoryFetchNonce(nonce => nonce + 1);
         }
         return;
       }
       const result = await syncAutomation(normalized, nextContext);
       lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+      reconcileSyncResult(normalized, result);
       if (!normalized.enabled) {
         setMessage('Auto-rotation is off.');
       } else if (!result.validation.valid) {
@@ -446,12 +671,24 @@ export function AutomationSyncProvider({ children }) {
         );
       }
     },
-    [loaded, loadError, contextForConfig, categorySnapshot],
+    [
+      loaded,
+      loadError,
+      config,
+      contextForConfig,
+      categorySnapshot,
+      suspendNative,
+      updateSyncState,
+      reconcileSyncResult,
+    ],
   );
 
   // Keep the native offline snapshot fresh when
   // favourites/collections/vault/category items change while
   // rotation is enabled — independent of Settings visibility.
+  // Also the recovery path (WS80/WS82): once a pending category
+  // snapshot becomes ready, the saved requested config installs
+  // here and any pending/retry message reconciles.
   useEffect(() => {
     if (!loaded || !isReady || !config.enabled) {
       return undefined;
@@ -468,13 +705,28 @@ export function AutomationSyncProvider({ children }) {
         lastGoodCategoryItemsRef.current,
       )
     ) {
-      // Pending/failed category fetch with no last-good list:
-      // leave the native payload untouched until the fetch
-      // settles (WS72 cold-start empty-snapshot guard).
+      // Pending/failed with no last-good list: never push empty
+      // (WS72), and never leave a different installed config
+      // executing (WS80). Same-config refresh preserves native.
+      if (
+        installedSignatureRef.current &&
+        installedSignatureRef.current !== configSignature(config)
+      ) {
+        suspendNative(config, categorySnapshot.status);
+      }
       return undefined;
     }
     const signature = JSON.stringify(nextPayload);
     if (signature === lastSyncedSignatureRef.current) {
+      // Already installed exactly this payload (e.g. same-config
+      // refresh recovered with identical items): reconcile any
+      // pending/retry message instead of leaving it stale.
+      if (['pending', 'failed'].includes(syncStateRef.current.status)) {
+        reconcileSyncResult(config, {
+          synced: true,
+          validation: { warnings: [] },
+        });
+      }
       return undefined;
     }
     const timer = setTimeout(() => {
@@ -484,11 +736,33 @@ export function AutomationSyncProvider({ children }) {
       syncAutomation(config, context)
         .then(result => {
           lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+          reconcileSyncResult(config, result);
         })
-        .catch(() => {});
+        .catch(() => {
+          // WS82: automatic failure reconciles the message and
+          // arms the foreground retry instead of a stale promise.
+          updateSyncState({
+            status: 'failed',
+            nativeSuspended:
+              suspendedForRef.current === configSignature(config),
+          });
+          setMessage(
+            'Could not sync auto-rotation yet — it will retry when the app returns to the foreground.',
+          );
+        });
     }, 600);
     return () => clearTimeout(timer);
-  }, [loaded, isReady, config, context, categorySnapshot]);
+  }, [
+    loaded,
+    isReady,
+    config,
+    context,
+    categorySnapshot,
+    syncRetryNonce,
+    suspendNative,
+    updateSyncState,
+    reconcileSyncResult,
+  ]);
 
   const handleRotateNow = useCallback(async () => {
     if (!loaded) {
@@ -503,17 +777,19 @@ export function AutomationSyncProvider({ children }) {
       apiBaseUrl: API_BASE_URL,
     });
     if (
-      config.enabled &&
-      !canPushPayload(
+      !snapshotReady(
         config,
         nextPayload,
         categorySnapshot,
         lastGoodCategoryItemsRef.current,
       )
     ) {
-      // Rotate Now stores its payload natively first; with the
-      // category snapshot pending/failed and no last-good list it
-      // would wipe the stored offline list. Wait for the fetch.
+      // WS81: Rotate Now stores its payload natively first, so
+      // snapshot readiness applies whether or not periodic
+      // rotation is enabled — cancellation (disabled) is
+      // separate from readiness. With the category snapshot
+      // pending/failed and no last-good list it would wipe the
+      // stored offline list. Wait for the fetch.
       setMessage(
         categorySnapshot.status === 'failed'
           ? 'Could not load category wallpapers — keeping the previous rotation list. Check connection and try again.'
@@ -554,6 +830,7 @@ export function AutomationSyncProvider({ children }) {
       loaded,
       loadError,
       categorySnapshotStatus: categorySnapshot.status,
+      syncState,
       message,
       status,
       rotating,
@@ -569,6 +846,7 @@ export function AutomationSyncProvider({ children }) {
       loaded,
       loadError,
       categorySnapshot.status,
+      syncState,
       message,
       status,
       rotating,

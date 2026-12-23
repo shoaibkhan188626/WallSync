@@ -527,6 +527,8 @@ export function DiscoverScreen({ navigation }) {
               <AppText variant="caption" style={{ marginLeft: 8, flex: 1 }}>
                 {automationSync?.loadError
                   ? 'Auto-rotation settings could not be loaded — saved settings are unchanged'
+                  : !automationSync?.loaded
+                  ? 'Loading auto-rotation settings…'
                   : automation?.enabled
                   ? `Auto-rotation on — every ${automation.intervalHours}h from ${
                       automation.sourceType === 'category'
