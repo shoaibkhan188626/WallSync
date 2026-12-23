@@ -3,6 +3,7 @@ import { Animated, Pressable, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowUp } from 'lucide-react-native';
 import { useTheme } from '../../hooks/useTheme';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { AppText } from './AppText';
 
 // Shared back-to-top button for the wallpaper grids (Discover and
@@ -18,15 +19,20 @@ export function ScrollTopFab({ visible, onPress, bottomOffset }) {
   const { theme, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const fabAnim = useRef(new Animated.Value(0)).current;
+  const reducedMotion = useReducedMotion();
 
   useEffect(() => {
+    if (reducedMotion) {
+      fabAnim.setValue(visible ? 1 : 0);
+      return;
+    }
     Animated.spring(fabAnim, {
       toValue: visible ? 1 : 0,
       friction: 7,
       tension: 150,
       useNativeDriver: true,
     }).start();
-  }, [visible, fabAnim]);
+  }, [visible, fabAnim, reducedMotion]);
 
   const fabTranslateY = fabAnim.interpolate({
     inputRange: [0, 1],
@@ -96,6 +102,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 14,
     paddingVertical: 10,
+    minHeight: 48,
     borderWidth: 1,
   },
   fabPressed: {

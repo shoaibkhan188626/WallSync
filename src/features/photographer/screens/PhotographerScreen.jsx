@@ -15,6 +15,7 @@ import {
   WifiOff,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { fetchPhotographerWallpapers } from '../../../services/wallpaperApi';
 import {
@@ -55,6 +56,7 @@ import { WallpaperActionSheet } from '../../wallpaper-actions/components/Wallpap
  */
 export function PhotographerScreen({ route, navigation }) {
   const { theme } = useTheme();
+  const reducedMotion = useReducedMotion();
   const { isFavorite, toggleFavorite, isReady } = useFavorites();
   const insets = useSafeAreaInsets();
 
@@ -223,7 +225,10 @@ export function PhotographerScreen({ route, navigation }) {
   };
 
   const scrollToTop = () => {
-    listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    listRef.current?.scrollToOffset({
+      offset: 0,
+      animated: !reducedMotion,
+    });
   };
 
   const { openWallpaperActions, actionSheetProps } =

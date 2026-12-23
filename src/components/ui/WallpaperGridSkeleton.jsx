@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { View, Animated, AccessibilityInfo, StyleSheet } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { View, Animated, StyleSheet } from 'react-native';
 import { useTheme } from '../../hooks/useTheme';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 
 const SKELETON_ITEMS = [0, 1, 2, 3, 4, 5];
 // Staggered aspect ratios mirroring the masonry grid so the
@@ -10,26 +11,7 @@ const SKELETON_ASPECTS = [0.62, 0.78, 0.7, 0.55, 0.84, 0.66];
 export function WallpaperGridSkeleton({ count = 6 }) {
   const { theme } = useTheme();
   const pulseAnim = useRef(new Animated.Value(0.35)).current;
-  const [reducedMotion, setReducedMotion] = useState(false);
-
-  // Inline reduced-motion check (no shared-hook dependency):
-  // read the current setting and follow live changes.
-  useEffect(() => {
-    let mounted = true;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .then(enabled => {
-        if (mounted) setReducedMotion(Boolean(enabled));
-      })
-      .catch(() => {});
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      enabled => setReducedMotion(Boolean(enabled)),
-    );
-    return () => {
-      mounted = false;
-      subscription?.remove?.();
-    };
-  }, []);
+  const reducedMotion = useReducedMotion();
 
   useEffect(() => {
     if (reducedMotion) {

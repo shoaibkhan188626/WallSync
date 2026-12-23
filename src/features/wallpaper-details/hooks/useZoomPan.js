@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, PanResponder } from 'react-native';
 import { storage } from '../../../services/storage';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import {
   DOUBLE_TAP_WINDOW_MS,
   resolveDetailsSwipe,
@@ -39,6 +40,9 @@ export function useZoomPan({
   onDoubleTapFavourite,
   onSwipe,
 }) {
+  const reducedMotion = useReducedMotion();
+  const reducedMotionRef = useRef(false);
+  reducedMotionRef.current = reducedMotion;
   const [isZoomed, setIsZoomed] = useState(false);
   const [showZoomHint, setShowZoomHint] = useState(false);
   const tapTimerRef = useRef(null);
@@ -69,6 +73,12 @@ export function useZoomPan({
       g.offsetY = nextY;
       setIsZoomed(nextScale > 1.02);
 
+      if (reducedMotionRef.current) {
+        scaleAnim.setValue(nextScale);
+        translateXAnim.setValue(nextX);
+        translateYAnim.setValue(nextY);
+        return;
+      }
       Animated.parallel([
         Animated.spring(scaleAnim, {
           toValue: nextScale,
@@ -287,7 +297,13 @@ export function useZoomPan({
             gestureHandlersRef.current.onSwipe?.(action);
             return;
           }
-          // Sub-threshold drag: spring the canvas back.
+          // Sub-threshold drag: spring the canvas back (instant
+          // under reduced motion).
+          if (reducedMotionRef.current) {
+            translateXAnim.setValue(0);
+            translateYAnim.setValue(0);
+            return;
+          }
           Animated.parallel([
             Animated.spring(translateXAnim, {
               toValue: 0,
@@ -309,6 +325,11 @@ export function useZoomPan({
 
   const bounceCanvas = useCallback(
     direction => {
+      if (reducedMotionRef.current) {
+        translateXAnim.setValue(0);
+        translateYAnim.setValue(0);
+        return;
+      }
       Animated.sequence([
         Animated.timing(translateXAnim, {
           toValue: direction === 'next' ? -28 : 28,

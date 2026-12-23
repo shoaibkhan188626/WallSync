@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated } from 'react-native';
+import { Animated } from 'react-native';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 
 /**
  * Details status toast: message + tone + fade animation.
@@ -13,29 +14,18 @@ export function useToast() {
   const [statusTone, setStatusTone] = useState('primary');
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const toastTimerRef = useRef(null);
+  const reducedMotion = useReducedMotion();
   const reducedMotionRef = useRef(false);
+  reducedMotionRef.current = reducedMotion;
 
-  useEffect(() => {
-    let mounted = true;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .then(enabled => {
-        if (mounted) reducedMotionRef.current = Boolean(enabled);
-      })
-      .catch(() => {});
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      enabled => {
-        reducedMotionRef.current = Boolean(enabled);
-      },
-    );
-    return () => {
-      mounted = false;
-      subscription?.remove?.();
+  useEffect(
+    () => () => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
-    };
-  }, []);
+    },
+    [],
+  );
 
   const showStatus = useCallback(
     (message, tone = 'primary', autoDismiss = true) => {

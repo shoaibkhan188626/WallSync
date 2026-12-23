@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
 import {
   WALLPAPER_CATEGORIES,
@@ -377,16 +378,20 @@ export function DiscoverScreen({ navigation }) {
     setShowScrollTop(shouldShowScrollTop(event.nativeEvent.contentOffset.y));
   };
 
+  const reducedMotion = useReducedMotion();
   const scrollToTop = useCallback(() => {
-    listRef.current?.scrollToOffset({ offset: 0, animated: true });
-  }, []);
+    listRef.current?.scrollToOffset({
+      offset: 0,
+      animated: !reducedMotion,
+    });
+  }, [reducedMotion]);
 
   // Re-tapping the Discover tab scrolls back to the top. The tab
   // bar emits tabPress before navigating, so isFocused() is only
   // true on a genuine re-tap, not when arriving from another tab.
   useEffect(() => {
-    const unsubscribe = navigation.addListener?.('tabPress', () => {
-      if (navigation.isFocused?.()) {
+    const unsubscribe = navigation.addListener?.('tabPress', event => {
+      if (!event?.defaultPrevented && navigation.isFocused?.()) {
         scrollToTop();
       }
     });
@@ -762,8 +767,9 @@ const styles = StyleSheet.create({
     height: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: -12,
-    marginVertical: -12,
+    // No negative margins: the full 48dp box is the real,
+    // unclipped touch region.
+    marginRight: -4,
   },
   pressedDim: {
     opacity: 0.7,

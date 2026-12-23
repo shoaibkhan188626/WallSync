@@ -10,6 +10,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Search as SearchIcon, WifiOff } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
 import {
   WALLPAPER_CATEGORIES,
@@ -44,6 +45,7 @@ import { WallpaperActionSheet } from '../../wallpaper-actions/components/Wallpap
 
 export function SearchScreen({ navigation }) {
   const { theme } = useTheme();
+  const reducedMotion = useReducedMotion();
   const { isFavorite, toggleFavorite, isReady } = useFavorites();
   const insets = useSafeAreaInsets();
 
@@ -165,19 +167,25 @@ export function SearchScreen({ navigation }) {
   };
 
   const scrollToTop = () => {
-    listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    listRef.current?.scrollToOffset({
+      offset: 0,
+      animated: !reducedMotion,
+    });
   };
 
   // Re-tapping the already-focused Search tab scrolls back to
   // the top (same behaviour as the ScrollTopFab).
   useEffect(() => {
-    const unsubscribe = navigation.addListener?.('tabPress', () => {
-      if (navigation.isFocused?.()) {
-        listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    const unsubscribe = navigation.addListener?.('tabPress', event => {
+      if (!event?.defaultPrevented && navigation.isFocused?.()) {
+        listRef.current?.scrollToOffset({
+          offset: 0,
+          animated: !reducedMotion,
+        });
       }
     });
     return unsubscribe;
-  }, [navigation]);
+  }, [navigation, reducedMotion]);
 
   const { openWallpaperActions, actionSheetProps } =
     useWallpaperActions(navigation);

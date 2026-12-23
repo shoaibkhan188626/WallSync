@@ -47,7 +47,7 @@ export function AppButton({
     md: {
       paddingVertical: theme.spacing.sm,
       paddingHorizontal: theme.spacing.lg,
-      minHeight: 46,
+      minHeight: 48,
     },
     lg: {
       paddingVertical: theme.spacing.md,

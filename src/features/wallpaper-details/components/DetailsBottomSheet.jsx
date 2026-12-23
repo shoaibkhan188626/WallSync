@@ -157,8 +157,8 @@ export function DetailsBottomSheet({
               style={styles.sheetActionChipText}
             >
               {previewMode === 'lock'
-                ? 'Lock screen preview — tap for home screen'
-                : 'Home screen preview — tap to hide'}
+                ? 'Show home preview'
+                : 'Exit preview'}
             </AppText>
           </Pressable>
         </View>

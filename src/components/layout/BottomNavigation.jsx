@@ -44,7 +44,8 @@ function AnimatedTabItem({
 
   const handlePressIn = () => {
     if (reducedMotion) {
-      pressAnim.setValue(0.9);
+      // No press scale at all under reduced motion.
+      pressAnim.setValue(1);
       return;
     }
     Animated.spring(pressAnim, {
@@ -70,17 +71,17 @@ function AnimatedTabItem({
 
   const iconScale = focusAnim.interpolate({
     inputRange: [0, 0.5, 1],
-    outputRange: [1, 1.18, 1.08],
+    outputRange: reducedMotion ? [1, 1, 1] : [1, 1.18, 1.08],
   });
 
   const iconTranslateY = focusAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0, -1.5],
+    outputRange: reducedMotion ? [0, 0] : [0, -1.5],
   });
 
   const pillScale = focusAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.92, 1],
+    outputRange: reducedMotion ? [1, 1] : [0.92, 1],
   });
 
   const tintColor = isFocused
@@ -139,7 +140,6 @@ function AnimatedTabItem({
           color={tintColor}
           style={styles.label}
           numberOfLines={1}
-          maxFontSizeMultiplier={1.6}
         >
           {label}
         </AppText>
@@ -191,10 +191,10 @@ export function BottomNavigation({ state, descriptors, navigation }) {
               canPreventDefault: true,
             });
 
+            // Focused re-tap: the screen's tabPress listener
+            // scrolls to top (unless it prevents default).
             if (!isFocused && !event.defaultPrevented) {
               navigation.navigate(route.name, route.params);
-            } else if (isFocused && !event.defaultPrevented) {
-              // Re-tapping the current tab scrolls its screen to top.
             }
           };
 

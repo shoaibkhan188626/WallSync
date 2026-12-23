@@ -55,7 +55,7 @@ export function AppText({
   weight,
   size,
   align,
-  maxFontSizeMultiplier = 1.6,
+  maxFontSizeMultiplier = 2,
   style,
   ...rest
 }) {

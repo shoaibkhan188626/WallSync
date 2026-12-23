@@ -152,7 +152,11 @@ function WallpaperCardComponent({
           photographer line (photographer/provider remain in the
           accessibility label and on Details). No linear-gradient
           library is available, so the scrim is three stacked
-          translucent bands that darken towards the bottom. */}
+          translucent bands that darken towards the bottom.
+          Cumulative alpha at the title is ~72%
+          (1-(1-.28)(1-.32)(1-.42)), which keeps the white title
+          above 4.5:1 even over a pure-white wallpaper; the
+          earlier 12/28/47% stack did not. */}
       <View pointerEvents="none" style={styles.footer}>
         <View style={[styles.scrimBand, styles.scrimTop]} />
         <View style={[styles.scrimBand, styles.scrimMiddle]} />
@@ -215,14 +219,14 @@ const styles = StyleSheet.create({
   },
   scrimTop: {
     top: 0,
-    backgroundColor: 'rgba(9, 11, 16, 0.12)',
+    backgroundColor: 'rgba(9, 11, 16, 0.28)',
   },
   scrimMiddle: {
     top: '38%',
-    backgroundColor: 'rgba(9, 11, 16, 0.18)',
+    backgroundColor: 'rgba(9, 11, 16, 0.32)',
   },
   scrimBottom: {
     top: '68%',
-    backgroundColor: 'rgba(9, 11, 16, 0.26)',
+    backgroundColor: 'rgba(9, 11, 16, 0.42)',
   },
 });

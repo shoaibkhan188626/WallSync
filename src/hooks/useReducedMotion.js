@@ -5,12 +5,13 @@ import { AccessibilityInfo } from 'react-native';
  * useReducedMotion() -> boolean
  *
  * True when the OS "reduce motion" accessibility setting is on.
- * Reads the initial value asynchronously and subscribes to changes.
- * Falls back to false (motion allowed) if the platform API is missing
- * or errors, so callers can always treat the result as a boolean.
+ * Conservative initial value: true until the platform answers, so
+ * no decorative motion runs before the setting is known. If the
+ * platform API is missing or errors, motion stays reduced rather
+ * than animating against an unknown accessibility preference.
  */
 export function useReducedMotion() {
-  const [reducedMotion, setReducedMotion] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(true);
 
   useEffect(() => {
     let mounted = true;
@@ -37,7 +38,7 @@ export function useReducedMotion() {
         },
       );
     } catch (error) {
-      // Keep the false fallback; motion stays enabled.
+      // Keep the conservative fallback; motion stays reduced.
     }
 
     return () => {

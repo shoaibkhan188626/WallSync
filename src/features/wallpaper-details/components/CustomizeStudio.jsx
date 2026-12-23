@@ -13,6 +13,7 @@ import {
   describeEdits,
 } from '../../../utils/customization';
 import { detailsStyles as styles } from './detailsStyles';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 
 /** Customization studio sheet: dim/vignette/contrast/blur sliders.
  */
@@ -24,11 +25,12 @@ export function CustomizeStudio({
   updateEdit,
   setEdits,
 }) {
+  const reducedMotion = useReducedMotion();
   return (
     <Modal
       visible={studioVisible}
       transparent
-      animationType="slide"
+      animationType={reducedMotion ? 'none' : 'slide'}
       onRequestClose={() => setStudioVisible(false)}
     >
       <View

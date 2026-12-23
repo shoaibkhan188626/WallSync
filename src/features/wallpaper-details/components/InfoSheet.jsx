@@ -18,6 +18,7 @@ import {
 import { getAutomationStatus } from '../../../services/automationService';
 import { loadVaultManifest } from '../../../services/vaultService';
 import { detailsStyles as styles } from './detailsStyles';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 
 /**
  * Info sheet: everything known about this wallpaper plus your
@@ -39,6 +40,7 @@ export function InfoSheet({
   photographer,
   openPhotographer,
 }) {
+  const reducedMotion = useReducedMotion();
   const [infoHistory, setInfoHistory] = useState([]);
   const [infoVaultManifest, setInfoVaultManifest] = useState({});
 
@@ -79,7 +81,7 @@ export function InfoSheet({
     <Modal
       visible={infoVisible}
       transparent
-      animationType="fade"
+      animationType={reducedMotion ? 'none' : 'fade'}
       onRequestClose={() => setInfoVisible(false)}
     >
       <View

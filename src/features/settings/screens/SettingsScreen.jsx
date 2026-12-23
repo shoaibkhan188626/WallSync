@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View, Pressable, StyleSheet } from 'react-native';
 import {
   Moon,
@@ -11,6 +11,8 @@ import {
   ChevronUp,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
+import { loadAutomation } from '../../../services/automationService';
 import { AutomationPanel } from '../../automation/components/AutomationPanel';
 import { HistoryPanel } from '../../history/components/HistoryPanel';
 import { VaultPanel } from '../../vault/components/VaultPanel';
@@ -32,10 +34,28 @@ const THEME_OPTIONS = [
 /**
  * Collapsed-by-default settings section: a summary row that
  * expands to reveal the full panel, so Settings opens as a short
- * list of sections instead of every control at once. The panel
- * only mounts while expanded; its own state reloads on open.
+ * list of sections instead of every control at once.
+ * keepMountedAfterExpand: once opened, the panel stays mounted
+ * (hidden) while collapsed, so in-flight work and its progress /
+ * result state survive a collapse — used by the Vault, where
+ * collapsing mid-download must not lose the download state.
  */
-function CollapsibleSection({ title, summary, expanded, onToggle, children }) {
+function CollapsibleSection({
+  title,
+  summary,
+  expanded,
+  onToggle,
+  keepMountedAfterExpand = false,
+  children,
+}) {
+  const [hasExpanded, setHasExpanded] = useState(expanded);
+  useEffect(() => {
+    if (expanded) {
+      setHasExpanded(true);
+    }
+  }, [expanded]);
+  const renderChildren =
+    expanded || (keepMountedAfterExpand && hasExpanded);
   const { theme } = useTheme();
   const Chevron = expanded ? ChevronUp : ChevronDown;
   return (
@@ -64,18 +84,83 @@ function CollapsibleSection({ title, summary, expanded, onToggle, children }) {
           />
         </Pressable>
       </GlassCard>
-      {expanded && <View style={styles.sectionBody}>{children}</View>}
+      {renderChildren && (
+        <View
+          style={[
+            styles.sectionBody,
+            !expanded && styles.sectionBodyHidden,
+          ]}
+          accessibilityElementsHidden={!expanded}
+          importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
+        >
+          {children}
+        </View>
+      )}
     </View>
   );
 }
 
 export function SettingsScreen({ navigation }) {
   const { theme, themePreference, setThemeMode } = useTheme();
+  const reducedMotion = useReducedMotion();
   const [automationExpanded, setAutomationExpanded] = useState(false);
   const [vaultExpanded, setVaultExpanded] = useState(false);
+  const [automation, setAutomation] = useState(null);
+  const [vaultStatus, setVaultStatus] = useState(null);
+  const scrollRef = useRef(null);
+
+  // Auto-rotation status stays visible here even after the
+  // Discover card is dismissed: the section summary carries the
+  // live on/off state.
+  useEffect(() => {
+    let cancelled = false;
+    loadAutomation()
+      .then(cfg => {
+        if (!cancelled) {
+          setAutomation(cfg);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [automationExpanded]);
+
+  // Re-tapping the already-focused Settings tab scrolls back to
+  // the top, like the grid tabs.
+  useEffect(() => {
+    const unsubscribe = navigation.addListener?.('tabPress', event => {
+      if (!event?.defaultPrevented && navigation.isFocused?.()) {
+        scrollRef.current?.scrollTo({
+          y: 0,
+          animated: !reducedMotion,
+        });
+      }
+    });
+    return unsubscribe;
+  }, [navigation, reducedMotion]);
+
+  const automationSummary = automation
+    ? automation.enabled
+      ? `On — every ${automation.intervalHours}h from ${
+          automation.sourceType === 'category'
+            ? `${automation.category} category`
+            : automation.sourceType
+        } (${automation.target})`
+      : 'Off — schedule wallpaper changes from favourites, a collection, or a live category'
+    : 'Scheduled wallpaper changes from favourites, a collection, or a live category';
+
+  const vaultSummary =
+    vaultStatus?.busy && vaultStatus.progress
+      ? `Downloading ${vaultStatus.progress.done}/${vaultStatus.progress.total}…`
+      : vaultStatus?.busy
+        ? 'Updating offline vault…'
+        : vaultStatus?.message
+          ? vaultStatus.message
+          : 'Favourite originals stored on this device for network-free rotation';
 
   return (
-    <ScreenContainer scrollable>
+    <ScreenContainer scrollable scrollRef={scrollRef}>
       <ScreenHeader subtitle="Preferences" title="Settings" />
 
       <SectionHeader
@@ -120,7 +205,7 @@ export function SettingsScreen({ navigation }) {
 
       <CollapsibleSection
         title="Auto-Rotation"
-        summary="Scheduled wallpaper changes from favourites, a collection, or a live category"
+        summary={automationSummary}
         expanded={automationExpanded}
         onToggle={() => setAutomationExpanded(prev => !prev)}
       >
@@ -131,11 +216,12 @@ export function SettingsScreen({ navigation }) {
 
       <CollapsibleSection
         title="Offline Vault"
-        summary="Favourite originals stored on this device for network-free rotation"
+        summary={vaultSummary}
+        keepMountedAfterExpand
         expanded={vaultExpanded}
         onToggle={() => setVaultExpanded(prev => !prev)}
       >
-        <VaultPanel />
+        <VaultPanel onStatusChange={setVaultStatus} />
       </CollapsibleSection>
 
       <Divider spacing="xl" />
@@ -219,6 +305,9 @@ const styles = StyleSheet.create({
   },
   sectionBody: {
     marginTop: 12,
+  },
+  sectionBodyHidden: {
+    display: 'none',
   },
   flex: { flex: 1 },
   cardSubtitle: { marginTop: 2 },

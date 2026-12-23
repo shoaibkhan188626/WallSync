@@ -27,7 +27,7 @@ import {
 // into app-private storage so rotation works with no network. After a
 // sync/clear the automation payload is re-pushed so snapshot URLs
 // switch between vault file:// paths and remote URLs immediately.
-export function VaultPanel() {
+export function VaultPanel({ onStatusChange } = {}) {
   const { theme } = useTheme();
   const {
     favoriteIds,
@@ -50,6 +50,12 @@ export function VaultPanel() {
   // no manifest entry), journaled by the service so the retry
   // button survives manifest-empty and app restarts.
   const [cleanupPending, setCleanupPending] = useState([]);
+  // WS68: report busy/progress/result upward so the collapsed
+  // Settings section summary keeps showing download feedback
+  // while this panel is hidden (it stays mounted, see Settings).
+  useEffect(() => {
+    onStatusChange?.({ busy, progress, message });
+  }, [busy, progress, message, onStatusChange]);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;

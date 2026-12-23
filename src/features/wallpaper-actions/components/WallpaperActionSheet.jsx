@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import {
   applyWallpaperFromUri,
   saveWallpaperToGallery,
@@ -70,6 +71,7 @@ export function WallpaperActionSheet({
   onToggleFavorite,
 }) {
   const { theme } = useTheme();
+  const reducedMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
   const [view, setView] = useState('actions');
   const [busy, setBusy] = useState(null);
@@ -289,7 +291,7 @@ export function WallpaperActionSheet({
       <Modal
         visible={visible && !pickerVisible}
         transparent
-        animationType="slide"
+        animationType={reducedMotion ? 'none' : 'slide'}
         onRequestClose={onClose}
       >
         <Pressable

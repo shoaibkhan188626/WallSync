@@ -115,7 +115,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   touchArea: {
-    height: 44,
+    height: 48,
     justifyContent: 'center',
   },
   track: { height: 6, overflow: 'hidden' },

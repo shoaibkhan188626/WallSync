@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { View, StatusBar, Animated, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { DEFAULT_EDITS, normalizeEdits } from '../../../utils/customization';
 import { CollectionPickerModal } from '../../collections/components/CollectionPickerModal';
@@ -43,6 +44,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     normalizeDetailsListContext(route.params?.listContext, route.params.wallpaper),
   );
   const { theme } = useTheme();
+  const reducedMotion = useReducedMotion();
   const { isFavorite, toggleFavorite, isReady, favoriteIds, collections } =
     useFavorites();
   const insets = useSafeAreaInsets();
@@ -71,16 +73,25 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const toggleHud = () => {
     setHudVisible(prev => {
       const next = !prev;
-      Animated.timing(hudOpacity, {
-        toValue: next ? 1 : 0,
-        duration: 210,
-        useNativeDriver: true,
-      }).start();
+      if (reducedMotion) {
+        hudOpacity.setValue(next ? 1 : 0);
+      } else {
+        Animated.timing(hudOpacity, {
+          toValue: next ? 1 : 0,
+          duration: 210,
+          useNativeDriver: true,
+        }).start();
+      }
       return next;
     });
   };
 
   const triggerHeartBurst = () => {
+    if (reducedMotion) {
+      // No burst animation; the status toast confirms instead.
+      heartOpacityAnim.setValue(0);
+      return;
+    }
     heartScaleAnim.setValue(0.6);
     heartOpacityAnim.setValue(1);
     Animated.parallel([
@@ -207,6 +218,11 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     const nextWallpaper = listContext.items[result.index];
     setListContext({ ...listContext, index: result.index });
     resetForWallpaper(nextWallpaper);
+    if (reducedMotion) {
+      zoom.translateXAnim.setValue(0);
+      contentFadeAnim.setValue(1);
+      return;
+    }
     // Incoming slide/fade from the swipe direction.
     zoom.translateXAnim.setValue(direction === 'next' ? 56 : -56);
     contentFadeAnim.setValue(0.35);

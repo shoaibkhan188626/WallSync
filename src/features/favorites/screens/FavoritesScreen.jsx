@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
@@ -36,6 +37,7 @@ import {
 
 export function FavoritesScreen({ navigation }) {
   const { theme } = useTheme();
+  const reducedMotion = useReducedMotion();
   const {
     favoriteIds = [],
     isFavorite,
@@ -60,13 +62,16 @@ export function FavoritesScreen({ navigation }) {
   // Re-tapping the already-focused Favourites tab scrolls the
   // grid back to the top.
   useEffect(() => {
-    const unsubscribe = navigation.addListener?.('tabPress', () => {
-      if (navigation.isFocused?.()) {
-        listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    const unsubscribe = navigation.addListener?.('tabPress', event => {
+      if (!event?.defaultPrevented && navigation.isFocused?.()) {
+        listRef.current?.scrollToOffset({
+          offset: 0,
+          animated: !reducedMotion,
+        });
       }
     });
     return unsubscribe;
-  }, [navigation]);
+  }, [navigation, reducedMotion]);
 
   const activeCollection = useMemo(
     () => collections.find(col => col.id === selectedCollectionId) || null,
@@ -444,7 +449,7 @@ export function FavoritesScreen({ navigation }) {
       <Modal
         visible={Boolean(menuCollection)}
         transparent
-        animationType="fade"
+        animationType={reducedMotion ? 'none' : 'fade'}
         onRequestClose={() => setMenuCollection(null)}
       >
         <Pressable

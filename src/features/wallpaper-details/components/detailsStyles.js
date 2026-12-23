@@ -57,6 +57,7 @@ export const detailsStyles = StyleSheet.create({
   },
   sheetActionChipText: {
     marginLeft: 6,
+    flexShrink: 1,
   },
   // Floating preview-mode control: the sheet itself hides while a
   // lock/home preview is showing, so the way to cycle/exit preview
@@ -65,6 +66,10 @@ export const detailsStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'center',
+    // Never wider than the screen at large font scales; the
+    // short copy wraps inside instead of overflowing.
+    maxWidth: '100%',
+    flexShrink: 1,
     minHeight: 48,
     paddingHorizontal: 16,
     borderRadius: 999,
@@ -123,7 +128,7 @@ export const detailsStyles = StyleSheet.create({
   hintButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 44,
+    minHeight: 48,
     paddingHorizontal: 8,
     justifyContent: 'center',
   },
