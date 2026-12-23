@@ -14,11 +14,13 @@ import {
 } from '../src/features/automation/AutomationSyncProvider';
 import {
   cancelAutomation,
+  loadAutomationPendingCancellation,
   loadAutomationResult,
   loadAutomationSuspended,
   loadCategoryLastGood,
   rotateNow,
   saveAutomation,
+  saveAutomationPendingCancellation,
   saveAutomationSuspended,
   saveCategoryLastGood,
   syncAutomation,
@@ -30,7 +32,7 @@ import {
 import { ThemeProvider } from '../src/app/providers/ThemeProvider';
 import { VaultPanel } from '../src/features/vault/components/VaultPanel';
 import { fetchDiscoverWallpapers } from '../src/services/wallpaperApi';
-import { AppState } from 'react-native';
+import { AccessibilityInfo, AppState } from 'react-native';
 import { formatAutomationStatus } from '../src/features/automation/automationStatus';
 import { normalizeAutomation } from '../src/utils/automation';
 
@@ -56,6 +58,8 @@ const mockConfig = {
 // cancelAutomation suspends periodic work without touching
 // saved prefs. Tests assert what native would execute.
 const mockScheduler = { installed: null, cancels: 0 };
+// WS90 persisted pending-cancellation marker stand-in.
+const mockPendingCancellation = { marker: null };
 jest.mock('../src/services/automationService', () => ({
   loadAutomation: jest.fn(async () => ({ ...mockConfig })),
   loadAutomationResult: jest.fn(async () => ({
@@ -97,6 +101,12 @@ jest.mock('../src/services/automationService', () => ({
   }),
   loadCategoryLastGood: jest.fn(async () => ({})),
   loadAutomationSuspended: jest.fn(async () => null),
+  loadAutomationPendingCancellation: jest.fn(
+    async () => mockPendingCancellation.marker,
+  ),
+  saveAutomationPendingCancellation: jest.fn(async marker => {
+    mockPendingCancellation.marker = marker;
+  }),
   saveAutomationSuspended: jest.fn(async () => {}),
   saveCategoryLastGood: jest.fn(async () => ({})),
   rotateNow: jest.fn(async () => ({})),
@@ -138,11 +148,11 @@ const wallpaper = id => ({
   metadata: { title: id, categories: ['nature'], tags: [] },
 });
 
-function favoritesValue(ids) {
+function favoritesValue(ids, collections = []) {
   const map = Object.fromEntries(ids.map(id => [id, wallpaper(id)]));
   return {
     favoriteIds: ids,
-    collections: [],
+    collections,
     savedWallpapersMap: map,
     getSavedWallpaperById: id => map[id] || null,
     isReady: true,
@@ -161,11 +171,11 @@ function Capture() {
   return null;
 }
 
-async function renderTree(ids, panelMounted = true) {
+async function renderTree(ids, panelMounted = true, collections = []) {
   let renderer;
   await ReactTestRenderer.act(async () => {
     renderer = ReactTestRenderer.create(
-      <FavoritesContext.Provider value={favoritesValue(ids)}>
+      <FavoritesContext.Provider value={favoritesValue(ids, collections)}>
         <AutomationSyncProvider>
           <Capture />
           {panelMounted ? <PanelStub /> : null}
@@ -176,10 +186,10 @@ async function renderTree(ids, panelMounted = true) {
   return renderer;
 }
 
-async function updateTree(renderer, ids, panelMounted) {
+async function updateTree(renderer, ids, panelMounted, collections = []) {
   await ReactTestRenderer.act(async () => {
     renderer.update(
-      <FavoritesContext.Provider value={favoritesValue(ids)}>
+      <FavoritesContext.Provider value={favoritesValue(ids, collections)}>
         <AutomationSyncProvider>
           <Capture />
           {panelMounted ? <PanelStub /> : null}
@@ -201,6 +211,13 @@ describe('WS62 automation sync survives panel collapse', () => {
     jest.clearAllMocks();
     mockScheduler.installed = null;
     mockScheduler.cancels = 0;
+    mockPendingCancellation.marker = null;
+    loadAutomationPendingCancellation.mockImplementation(
+      async () => mockPendingCancellation.marker,
+    );
+    saveAutomationPendingCancellation.mockImplementation(async marker => {
+      mockPendingCancellation.marker = marker;
+    });
     syncApi = null;
     subscribeVaultManifest.mockImplementation(() => () => {});
     loadAutomationResult.mockImplementation(async () => ({
@@ -470,6 +487,10 @@ describe('WS62 automation sync survives panel collapse', () => {
     });
     await advance(700);
     syncAutomation.mockClear();
+    const announceSpy = jest.spyOn(
+      AccessibilityInfo,
+      'announceForAccessibility',
+    );
     const download = renderer.root
       .findAllByProps({
         accessibilityLabel: 'Download favourites for offline use',
@@ -488,19 +509,17 @@ describe('WS62 automation sync survives panel collapse', () => {
       'cat2',
     ]);
     expect(finalContext.vaultManifest.a.fileUri).toBe('file:///vault/a.jpg');
-    // Claude minor: finish message sits in a polite live region
-    // so TalkBack announces vault completion.
-    const liveRegions = renderer.root.findAllByProps({
-      accessibilityLiveRegion: 'polite',
-    });
-    expect(liveRegions.length).toBeGreaterThan(0);
-    const liveText = liveRegions
-      .flatMap(node =>
-        node.findAll(child => typeof child.props?.children === 'string'),
-      )
-      .map(node => node.props.children)
-      .join(' ');
-    expect(liveText).toMatch(/Downloaded 1/);
+    // Single AccessibilityInfo announcement on finish — no live
+    // regions (the old panel + hidden Settings regions could
+    // double-announce expanded and stay silent collapsed).
+    expect(announceSpy).toHaveBeenCalledTimes(1);
+    expect(announceSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/Downloaded 1/),
+    );
+    expect(
+      renderer.root.findAllByProps({ accessibilityLiveRegion: 'polite' }),
+    ).toHaveLength(0);
+    announceSpy.mockRestore();
     await ReactTestRenderer.act(async () => renderer.unmount());
   });
 
@@ -1078,5 +1097,217 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(saveAutomation).not.toHaveBeenCalled();
     expect(syncAutomation).not.toHaveBeenCalled();
     await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS88: native failure is explicit and retry-eligible ---
+  test('WS88 native schedule failure retries on foreground and installs', async () => {
+    const fg = captureForeground();
+    syncAutomation.mockRejectedValueOnce(new Error('WorkManager failed'));
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.status).toBe('failed');
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    expect(syncApi.message).toMatch(/Could not sync auto-rotation yet/);
+
+    await fg.foreground();
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    expect(syncApi.syncState.status).toBe('synced');
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS89: confirmed cancellation invalidates both signatures ---
+  test('WS89 removing sole favourite then restoring it reinstalls identical payload', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.payload.snapshotUrls).toEqual([
+      'https://example.org/a-full.jpg',
+    ]);
+
+    await updateTree(renderer, [], false);
+    await advance(700);
+    // Invalid config: native schedule confirmed-cancelled.
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+
+    await updateTree(renderer, ['a'], false);
+    await advance(700);
+    // Identical payload must reinstall, not dedupe against the
+    // cancelled schedule's signature.
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(mockScheduler.installed.payload.snapshotUrls).toEqual([
+      'https://example.org/a-full.jpg',
+    ]);
+    expect(syncApi.syncState.status).toBe('synced');
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS89 emptying then restoring a collection reinstalls identical payload', async () => {
+    loadAutomationResult.mockResolvedValueOnce({
+      config: { ...mockConfig, sourceType: 'collection', collectionId: 'c1' },
+      status: 'ready',
+      error: null,
+    });
+    const withItem = [{ id: 'c1', wallpaperIds: ['a'] }];
+    const renderer = await renderTree(['a'], false, withItem);
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('collection');
+
+    await updateTree(renderer, ['a'], false, [
+      { id: 'c1', wallpaperIds: [] },
+    ]);
+    await advance(700);
+    expect(mockScheduler.installed).toBeNull();
+
+    await updateTree(renderer, ['a'], false, withItem);
+    await advance(700);
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(mockScheduler.installed.config.sourceType).toBe('collection');
+    expect(syncApi.syncState.status).toBe('synced');
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS90: pending-cancellation marker across restart ---
+  test('WS90 disable failure persists marker before attempt; remount retries and clears', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).not.toBeNull();
+    syncAutomation.mockRejectedValueOnce(new Error('native down'));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig({ ...mockConfig, enabled: false });
+    });
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    // Marker persisted before the cancel attempt, kept on failure.
+    expect(mockPendingCancellation.marker).toEqual({
+      signature: expect.any(String),
+      enabled: false,
+    });
+    const markerOrder =
+      saveAutomationPendingCancellation.mock.invocationCallOrder.at(-1);
+    const syncOrder = syncAutomation.mock.invocationCallOrder.at(-1);
+    expect(markerOrder).toBeLessThan(syncOrder);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+
+    // Restart with the saved disabled config + surviving marker:
+    // hydration restores unconfirmed and retries the cancel.
+    loadAutomationResult.mockResolvedValueOnce({
+      config: { ...mockConfig, enabled: false },
+      status: 'ready',
+      error: null,
+    });
+    const renderer2 = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState).toEqual({
+      status: 'disabled',
+      nativeSuspended: false,
+      cancellationUnconfirmed: false,
+    });
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer2.unmount());
+  });
+
+  test('WS90 incompatible-change cancel failure survives restart and re-suspends', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(mockPendingCancellation.marker.enabled).toBe(true);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    await ReactTestRenderer.act(async () => renderer.unmount());
+
+    loadCategory();
+    fetchDiscoverWallpapers.mockRejectedValueOnce(new Error('offline'));
+    const renderer2 = await renderTree(['a'], false);
+    await advance(700);
+    // Hydration retry confirmed the suspension; old favourites
+    // schedule no longer executes, marker cleared.
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer2.unmount());
+  });
+
+  test('WS90 confirmed suspension survives restart with no marker or re-cancel', async () => {
+    const { enabled, ...rest } = normalizeAutomation(categoryConfig());
+    loadAutomationSuspended.mockResolvedValueOnce(JSON.stringify(rest));
+    loadCategory();
+    fetchDiscoverWallpapers.mockRejectedValueOnce(new Error('offline'));
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(cancelAutomation).not.toHaveBeenCalled();
+    expect(mockPendingCancellation.marker).toBeNull();
+    expect(syncApi.syncState).toEqual({
+      status: 'failed',
+      nativeSuspended: true,
+      cancellationUnconfirmed: false,
+    });
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS90 recovery install clears a restored pending marker', async () => {
+    const { enabled, ...rest } = normalizeAutomation(categoryConfig());
+    mockPendingCancellation.marker = {
+      signature: JSON.stringify(rest),
+      enabled: true,
+    };
+    loadCategory();
+    fetchDiscoverWallpapers.mockResolvedValueOnce(okFetch(['cat1']));
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('category');
+    expect(syncApi.syncState.status).toBe('synced');
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS91: formatter names the specific failure ---
+  test('WS91 formatter distinguishes invalid favourites/collection from category load', () => {
+    const suspendedFailed = { status: 'failed', nativeSuspended: true };
+    expect(
+      formatAutomationStatus({
+        config: { ...mockConfig, sourceType: 'favourites' },
+        syncState: suspendedFailed,
+      }),
+    ).toMatch(/add at least one favourite/);
+    expect(
+      formatAutomationStatus({
+        config: { ...mockConfig, sourceType: 'collection', collectionId: 'c1' },
+        syncState: suspendedFailed,
+      }),
+    ).toMatch(/collection has no wallpapers/);
+    expect(
+      formatAutomationStatus({
+        config: categoryConfig(),
+        syncState: suspendedFailed,
+      }),
+    ).toMatch(/could not load category wallpapers/);
+    // Validation error wins over the generic source copy.
+    expect(
+      formatAutomationStatus({
+        config: { ...mockConfig, sourceType: 'favourites', provider: 'nasa' },
+        syncState: suspendedFailed,
+        validation: {
+          valid: false,
+          errors: ['No favourites from NASA to rotate from.'],
+        },
+      }),
+    ).toMatch(/No favourites from NASA/);
+    // Native sync failure for a local source never claims the
+    // previous category list is being kept.
+    const localFailed = formatAutomationStatus({
+      config: { ...mockConfig, sourceType: 'favourites' },
+      syncState: { status: 'failed', nativeSuspended: false },
+    });
+    expect(localFailed).toMatch(/Could not sync yet/);
+    expect(localFailed).not.toMatch(/previous rotation list/);
   });
 });

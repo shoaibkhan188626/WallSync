@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { View, Alert, StyleSheet } from 'react-native';
+import { View, Alert, StyleSheet, AccessibilityInfo } from 'react-native';
 import { CloudDownload, HardDrive, Trash2 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
@@ -46,6 +46,16 @@ export function VaultPanel({ onStatusChange } = {}) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [message, setMessage] = useState('');
+  // Single announcement path for vault finish/failure: exactly
+  // one AccessibilityInfo announcement per completion. (Two
+  // polite live regions — this panel's plus a hidden opacity-0
+  // one in Settings — could double-announce while expanded and
+  // stay silent while collapsed, since the hidden region's text
+  // never changed in the accessibility tree reliably.)
+  const announceResult = useCallback(text => {
+    setMessage(text);
+    AccessibilityInfo.announceForAccessibility(text);
+  }, []);
   // WS47: unresolved clear leftovers (incl. companion files with
   // no manifest entry), journaled by the service so the retry
   // button survives manifest-empty and app restarts.
@@ -152,13 +162,13 @@ export function VaultPanel({ onStatusChange } = {}) {
           `${result.pruneFailed} stale could not be removed — tap update to retry`,
         );
       }
-      setMessage(`${parts.join(' · ')}.`);
+      announceResult(`${parts.join(' · ')}.`);
     } catch (error) {
       if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
         setLoadStatus('unavailable');
         setLoadError(error.message);
       }
-      setMessage(error?.message || 'Vault sync failed.');
+      announceResult(error?.message || 'Vault sync failed.');
     } finally {
       setBusy(false);
       setProgress(null);
@@ -183,7 +193,7 @@ export function VaultPanel({ onStatusChange } = {}) {
               setLoadStatus('ready');
               setLoadError('');
               await notifyAutomationSync(cleared);
-              setMessage('Vault cleared. Rotation will use remote URLs again.');
+              announceResult('Vault cleared. Rotation will use remote URLs again.');
             } catch (error) {
               if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
                 setLoadStatus('unavailable');
@@ -201,7 +211,7 @@ export function VaultPanel({ onStatusChange } = {}) {
                 setManifest(error.manifest);
                 await notifyAutomationSync(error.manifest);
               }
-              setMessage(error?.message || 'Could not clear the vault.');
+              announceResult(error?.message || 'Could not clear the vault.');
             } finally {
               setBusy(false);
             }
@@ -300,16 +310,11 @@ export function VaultPanel({ onStatusChange } = {}) {
           Favourite some wallpapers first — the vault stores copies of those.
         </AppText>
       )}
-      {/* Persistent polite live region: TalkBack announces the
-          finish/failure message when it appears, even though
-          progress itself is only visual. */}
-      <View accessibilityLiveRegion="polite">
-        {Boolean(message) && (
-          <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
-            {message}
-          </AppText>
-        )}
-      </View>
+      {Boolean(message) && (
+        <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
+          {message}
+        </AppText>
+      )}
     </GlassCard>
   );
 }

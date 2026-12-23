@@ -369,7 +369,7 @@ function AutomationPanelControls() {
           }
           style={{ marginTop: theme.spacing.sm }}
         >
-          {formatAutomationStatus({ config, syncState, loaded, loadError })}
+          {formatAutomationStatus({ config, syncState, loaded, loadError, validation })}
         </AppText>
       )}
       {Boolean(message) && (

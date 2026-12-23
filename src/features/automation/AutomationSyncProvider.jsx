@@ -23,11 +23,13 @@ import {
   cancelAutomation,
   getAutomationStatus,
   loadAutomation,
+  loadAutomationPendingCancellation,
   loadAutomationResult,
   loadAutomationSuspended,
   loadCategoryLastGood,
   rotateNow,
   saveAutomation,
+  saveAutomationPendingCancellation,
   saveAutomationSuspended,
   saveCategoryLastGood,
   syncAutomation,
@@ -177,6 +179,16 @@ export function AutomationSyncProvider({ children }) {
   // for, so suspension happens once per requested config.
   const installedSignatureRef = useRef(null);
   const suspendedForRef = useRef(null);
+  // WS90: pending-cancellation marker mirrored in a ref. Persisted
+  // before any native cancel attempt, cleared only on confirmed
+  // cancellation or a successful install; restored at hydration
+  // so a failed/interrupted cancel stays explicit across restart.
+  const pendingCancellationRef = useRef(null);
+  const pendingRetryAttemptedRef = useRef('');
+  // True only for a marker restored at hydration: in-session
+  // failures stay explicit until foreground/re-apply, they are
+  // not silently retried by the hydration reconcile effect.
+  const pendingRestoredRef = useRef(false);
   // Latest config/context/snapshot for stable callbacks and for
   // async completions (WS86): a fetch rejecting after the user
   // disabled rotation or changed target/constraints must act on
@@ -195,6 +207,57 @@ export function AutomationSyncProvider({ children }) {
       saveAutomationSuspended(signature).catch(() => {});
     }
   }, []);
+
+  // WS90: write the marker before attempting cancellation (awaited
+  // so it is durable before native is touched; a storage failure
+  // must not block the cancel itself). Clearing is fire-and-forget
+  // but the ref drops immediately so no retry fires for a
+  // confirmed cancellation.
+  const persistPendingCancellation = useCallback(async marker => {
+    pendingCancellationRef.current = marker;
+    if (typeof saveAutomationPendingCancellation === 'function') {
+      try {
+        await saveAutomationPendingCancellation(marker);
+      } catch {
+        // Marker is best-effort durability; cancellation proceeds.
+      }
+    }
+  }, []);
+  const clearPendingCancellation = useCallback(() => {
+    pendingRestoredRef.current = false;
+    if (!pendingCancellationRef.current) {
+      return;
+    }
+    pendingCancellationRef.current = null;
+    if (typeof saveAutomationPendingCancellation === 'function') {
+      saveAutomationPendingCancellation(null).catch(() => {});
+    }
+  }, []);
+
+  // syncAutomation wrapper (WS90): a disabled/invalid config makes
+  // the service cancel native work, so persist the pending marker
+  // before the attempt. A returned disabled/invalid result means
+  // cancellation was confirmed (WS88: native promise settles only
+  // at WorkManager terminal state) and clears it; a throw or
+  // native-unavailable leaves it for hydration/foreground retry.
+  // A successful install also clears any older marker.
+  const syncWithCancellationMarker = useCallback(
+    async (cfg, syncContext, payloadForValidation) => {
+      const check = validateAutomation(cfg, payloadForValidation);
+      if (!cfg.enabled || !check.valid) {
+        await persistPendingCancellation({
+          signature: configSignature(cfg),
+          enabled: cfg.enabled,
+        });
+      }
+      const result = await syncAutomation(cfg, syncContext);
+      if (result.synced || result.reason === 'disabled' || result.reason === 'invalid') {
+        clearPendingCancellation();
+      }
+      return result;
+    },
+    [persistPendingCancellation, clearPendingCancellation],
+  );
 
   // WS80/WS84: cancel native periodic work so an obsolete config
   // cannot keep executing while the requested config's category
@@ -215,6 +278,11 @@ export function AutomationSyncProvider({ children }) {
         });
         return true;
       }
+      // WS90: marker first — if this cancel fails or the app
+      // dies mid-attempt, hydration restores the unconfirmed
+      // state and retries instead of forgetting the old schedule
+      // may still be executing.
+      await persistPendingCancellation({ signature, enabled: true });
       let confirmed = false;
       if (typeof cancelAutomation === 'function') {
         try {
@@ -238,6 +306,7 @@ export function AutomationSyncProvider({ children }) {
       suspendedForRef.current = signature;
       installedSignatureRef.current = null;
       lastSyncedSignatureRef.current = '';
+      clearPendingCancellation();
       persistSuspended(signature);
       updateSyncState({
         status: snapshotStatus === 'failed' ? 'failed' : 'pending',
@@ -246,7 +315,12 @@ export function AutomationSyncProvider({ children }) {
       });
       return true;
     },
-    [updateSyncState, persistSuspended],
+    [
+      updateSyncState,
+      persistSuspended,
+      persistPendingCancellation,
+      clearPendingCancellation,
+    ],
   );
 
   // Reconcile a completed sync attempt with any pending/retry
@@ -259,8 +333,14 @@ export function AutomationSyncProvider({ children }) {
         syncStateRef.current.status,
       );
       if (!cfg.enabled) {
+        // WS89: confirmed cancellation invalidates BOTH signatures
+        // — installed and last-synced payload — so restoring the
+        // identical config later can never dedupe against a
+        // schedule that no longer exists.
         installedSignatureRef.current = null;
+        lastSyncedSignatureRef.current = '';
         suspendedForRef.current = null;
+        clearPendingCancellation();
         persistSuspended(null);
         updateSyncState({
           status: 'disabled',
@@ -272,6 +352,7 @@ export function AutomationSyncProvider({ children }) {
       if (result?.synced) {
         installedSignatureRef.current = configSignature(cfg);
         suspendedForRef.current = null;
+        clearPendingCancellation();
         persistSuspended(null);
         updateSyncState({
           status: 'synced',
@@ -285,8 +366,15 @@ export function AutomationSyncProvider({ children }) {
           );
         }
       } else if (result?.reason === 'invalid') {
+        // WS89: same invalidation as disable — e.g. removing the
+        // sole favourite cancels native work; restoring that exact
+        // favourite must reinstall, not dedupe on the old payload
+        // signature.
         installedSignatureRef.current = null;
+        lastSyncedSignatureRef.current = '';
         suspendedForRef.current = null;
+        clearPendingCancellation();
+        persistSuspended(null);
         updateSyncState({
           status: 'failed',
           nativeSuspended: true,
@@ -311,7 +399,7 @@ export function AutomationSyncProvider({ children }) {
         }
       }
     },
-    [updateSyncState, persistSuspended],
+    [updateSyncState, persistSuspended, clearPendingCancellation],
   );
 
   // Vault manifest drives file:// preference in snapshot URLs;
@@ -624,7 +712,11 @@ export function AutomationSyncProvider({ children }) {
       return false;
     }
     try {
-      const result = await syncAutomation(cfg, syncContext);
+      const result = await syncWithCancellationMarker(
+        cfg,
+        syncContext,
+        nextPayload,
+      );
       // WS85: dedupe signature only for a confirmed installation;
       // an invalid/unavailable payload must never be promoted.
       if (result.synced) {
@@ -636,7 +728,12 @@ export function AutomationSyncProvider({ children }) {
       handleSyncFailure(cfg, nextPayload);
       return false;
     }
-  }, [suspendNative, reconcileSyncResult, handleSyncFailure]);
+  }, [
+    suspendNative,
+    reconcileSyncResult,
+    handleSyncFailure,
+    syncWithCancellationMarker,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -647,8 +744,12 @@ export function AutomationSyncProvider({ children }) {
         // config must never be saved over unseen saved data.
         // Mocks/older services without the result API fall back to
         // the plain load.
-        const [result, persistedLastGood, persistedSuspended] =
-          await Promise.all([
+        const [
+          result,
+          persistedLastGood,
+          persistedSuspended,
+          persistedPendingCancellation,
+        ] = await Promise.all([
           typeof loadAutomationResult === 'function'
             ? loadAutomationResult()
             : loadAutomation().then(loadedConfig => ({ config: loadedConfig, status: 'ready' })),
@@ -659,6 +760,11 @@ export function AutomationSyncProvider({ children }) {
             : Promise.resolve({}),
           typeof loadAutomationSuspended === 'function'
             ? loadAutomationSuspended().catch(() => null)
+            : Promise.resolve(null),
+          // WS90: a cancellation that failed (or was interrupted
+          // by process death) before restart.
+          typeof loadAutomationPendingCancellation === 'function'
+            ? loadAutomationPendingCancellation().catch(() => null)
             : Promise.resolve(null),
         ]);
         lastGoodCategoryItemsRef.current = {
@@ -677,13 +783,33 @@ export function AutomationSyncProvider({ children }) {
           return;
         }
         setConfig(result.config);
-        // Suspended state survives restart: native work was
-        // confirmed-cancelled for exactly this saved config.
-        if (
+        if (persistedPendingCancellation) {
+          // WS90: restore the explicit unconfirmed state; the
+          // reconcile effect below retries once after hydration
+          // (disable/invalid re-applies, a category config whose
+          // snapshot is not ready re-suspends, anything else
+          // installs via the debounced sync and clears it). This
+          // takes precedence over the suspended marker: pending
+          // means cancellation was never confirmed.
+          pendingCancellationRef.current = persistedPendingCancellation;
+          pendingRestoredRef.current = true;
+          updateSyncState({
+            status: 'failed',
+            nativeSuspended: false,
+            cancellationUnconfirmed: true,
+          });
+          setMessage(
+            result.config.enabled
+              ? 'Saved. Could not confirm the previous schedule paused, so it may still run the old settings. It will retry.'
+              : 'Auto-rotation is off in settings, but could not confirm the previous schedule stopped. It will retry.',
+          );
+        } else if (
           persistedSuspended &&
           result.config.enabled &&
           persistedSuspended === configSignature(result.config)
         ) {
+          // Suspended state survives restart: native work was
+          // confirmed-cancelled for exactly this saved config.
           suspendedForRef.current = persistedSuspended;
           updateSyncState({ status: 'pending', nativeSuspended: true });
         }
@@ -733,9 +859,35 @@ export function AutomationSyncProvider({ children }) {
       setSyncRetryNonce(nonce => nonce + 1);
       if (syncStateRef.current.cancellationUnconfirmed) {
         const latest = latestRef.current.config;
-        if (latest.enabled) {
-          suspendNative(latest, 'failed');
-        } else if (applyConfigRef.current) {
+        // WS90: if the requested config can now install (valid,
+        // snapshot ready), the debounced sync above replaces the
+        // old schedule and clears the marker — firing a cancel
+        // here could land after that install and kill it.
+        const latestPayload = buildAutomationPayload(latest, {
+          ...latestRef.current.context,
+          apiBaseUrl: API_BASE_URL,
+        });
+        const installable =
+          latest.enabled &&
+          validateAutomation(latest, latestPayload).valid &&
+          canPushPayload(
+            latest,
+            latestPayload,
+            latestRef.current.categorySnapshot,
+            lastGoodCategoryItemsRef.current,
+          );
+        if (latest.enabled && !installable) {
+          // Invalid enabled configs re-apply so the service
+          // cancel confirms; category-pending configs suspend.
+          if (
+            validateAutomation(latest, latestPayload).valid &&
+            applyConfigRef.current
+          ) {
+            suspendNative(latest, 'failed');
+          } else if (applyConfigRef.current) {
+            applyConfigRef.current(latest);
+          }
+        } else if (!latest.enabled && applyConfigRef.current) {
           // Disable whose cancellation was unconfirmed: re-apply
           // the disabled config to retry the native cancel.
           applyConfigRef.current(latest);
@@ -829,7 +981,11 @@ export function AutomationSyncProvider({ children }) {
       }
       let result;
       try {
-        result = await syncAutomation(normalized, nextContext);
+        result = await syncWithCancellationMarker(
+          normalized,
+          nextContext,
+          nextPayload,
+        );
       } catch {
         handleSyncFailure(normalized, nextPayload);
         return;
@@ -863,11 +1019,58 @@ export function AutomationSyncProvider({ children }) {
       updateSyncState,
       reconcileSyncResult,
       handleSyncFailure,
+      syncWithCancellationMarker,
     ],
   );
   useEffect(() => {
     applyConfigRef.current = applyConfig;
   }, [applyConfig]);
+
+  // WS90 hydration reconcile: a restored pending-cancellation
+  // marker retries exactly once per marker. Disabled/invalid
+  // configs re-apply (the service cancels and confirms); a
+  // category config whose snapshot is not ready re-suspends;
+  // any other enabled config installs through the debounced
+  // sync, which clears the marker on confirmed install — so no
+  // cancel is fired that could land after that install.
+  useEffect(() => {
+    if (!loaded || (config.enabled && !isReady)) {
+      // Wait for favourites: an unready context would look like
+      // an invalid empty-favourites config and cancel wrongly.
+      return;
+    }
+    const marker = pendingCancellationRef.current;
+    if (!marker || !pendingRestoredRef.current) {
+      return;
+    }
+    const attemptKey = `${marker.signature}|${marker.enabled}`;
+    if (pendingRetryAttemptedRef.current === attemptKey) {
+      return;
+    }
+    const nextPayload = buildAutomationPayload(config, {
+      ...context,
+      apiBaseUrl: API_BASE_URL,
+    });
+    const check = validateAutomation(config, nextPayload);
+    if (!config.enabled || !check.valid) {
+      pendingRetryAttemptedRef.current = attemptKey;
+      pendingRestoredRef.current = false;
+      applyConfigRef.current?.(config);
+    } else if (
+      !canPushPayload(
+        config,
+        nextPayload,
+        categorySnapshot,
+        lastGoodCategoryItemsRef.current,
+      )
+    ) {
+      pendingRetryAttemptedRef.current = attemptKey;
+      pendingRestoredRef.current = false;
+      suspendNative(config, categorySnapshot.status);
+    }
+    // Otherwise the debounced sync installs and clears the marker.
+  }, [loaded, isReady, config, context, categorySnapshot, suspendNative]);
+
 
   // Keep the native offline snapshot fresh when
   // favourites/collections/vault/category items change while
@@ -920,10 +1123,17 @@ export function AutomationSyncProvider({ children }) {
       return undefined;
     }
     const timer = setTimeout(() => {
-      if (signature === lastSyncedSignatureRef.current) {
+      // WS89: dedupe only against a confirmed-installed schedule.
+      // A payload signature alone must never suppress reinstall
+      // after a confirmed cancellation removed that schedule
+      // (sole favourite removed, then restored identically).
+      if (
+        signature === lastSyncedSignatureRef.current &&
+        installedSignatureRef.current === configSignature(config)
+      ) {
         return;
       }
-      syncAutomation(config, context)
+      syncWithCancellationMarker(config, context, nextPayload)
         .then(result => {
           if (result.synced) {
             lastSyncedSignatureRef.current = JSON.stringify(result.payload);
@@ -948,6 +1158,7 @@ export function AutomationSyncProvider({ children }) {
     updateSyncState,
     reconcileSyncResult,
     handleSyncFailure,
+    syncWithCancellationMarker,
   ]);
 
   const handleRotateNow = useCallback(async () => {

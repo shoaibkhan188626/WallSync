@@ -132,6 +132,7 @@ export function SettingsScreen({ navigation }) {
     syncState: automationSync?.syncState,
     loaded: automationSync?.loaded,
     loadError: automationSync?.loadError,
+    validation: automationSync?.validation,
   });
 
   const vaultSummary =
@@ -207,18 +208,9 @@ export function SettingsScreen({ navigation }) {
       >
         <VaultPanel onStatusChange={setVaultStatus} />
       </CollapsibleSection>
-      {/* Live region outside the collapsible/header so TalkBack
-          announces vault finish/failure even while collapsed
-          (the panel's own region is accessibility-hidden then). */}
-      <View
-        accessibilityLiveRegion="polite"
-        style={styles.vaultLiveRegion}
-        pointerEvents="none"
-      >
-        <AppText variant="caption">
-          {vaultStatus && !vaultStatus.busy ? vaultStatus.message || '' : ''}
-        </AppText>
-      </View>
+      {/* Vault finish/failure is announced once by VaultPanel via
+          AccessibilityInfo — no hidden live region here (it could
+          double-announce expanded and stay silent collapsed). */}
 
       <Divider spacing="xl" />
 
@@ -280,13 +272,6 @@ export function SettingsScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  vaultLiveRegion: {
-    position: 'absolute',
-    width: 1,
-    height: 1,
-    overflow: 'hidden',
-    opacity: 0,
-  },
   themeRow: {
     flexDirection: 'row',
     gap: 10,

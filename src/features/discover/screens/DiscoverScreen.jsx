@@ -531,6 +531,7 @@ export function DiscoverScreen({ navigation }) {
                   syncState: automationSync?.syncState,
                   loaded: automationSync?.loaded,
                   loadError: automationSync?.loadError,
+                  validation: automationSync?.validation,
                   prefix: true,
                 })}
               </AppText>

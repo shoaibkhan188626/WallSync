@@ -8,6 +8,7 @@ export function formatAutomationStatus({
   loaded = true,
   loadError = '',
   prefix = false,
+  validation = null,
 } = {}) {
   const lead = prefix ? 'Auto-rotation ' : '';
   if (loadError) {
@@ -36,16 +37,39 @@ export function formatAutomationStatus({
   if (syncState?.cancellationUnconfirmed) {
     return `${on}. Saved — could not confirm the previous schedule paused, so it may still run the old settings. It will retry when the app returns to the foreground.`;
   }
+  // WS91: name the actual failure. An invalid favourites/
+  // collection config (schedule confirmed-cancelled) is not a
+  // category-load failure, and a native sync failure for a local
+  // source is not "keeping the previous rotation list" either.
+  const invalidReason =
+    syncState?.status === 'failed' && validation && !validation.valid
+      ? validation.errors?.[0]
+      : null;
   if (syncState?.nativeSuspended) {
-    return syncState.status === 'failed'
-      ? `${on}. Previous schedule paused — could not load category wallpapers yet; it will retry when the app returns to the foreground.`
-      : `${on}. Previous schedule paused — will sync when the category wallpapers load.`;
+    if (syncState.status !== 'failed') {
+      return `${on}. Previous schedule paused — will sync when the category wallpapers load.`;
+    }
+    if (invalidReason) {
+      return `${on}. Previous schedule paused — ${invalidReason}`;
+    }
+    if (config.sourceType === 'favourites') {
+      return `${on}. Previous schedule paused — add at least one favourite wallpaper first.`;
+    }
+    if (config.sourceType === 'collection') {
+      return `${on}. Previous schedule paused — that collection has no wallpapers yet.`;
+    }
+    return `${on}. Previous schedule paused — could not load category wallpapers yet; it will retry when the app returns to the foreground.`;
   }
   switch (syncState?.status) {
     case 'pending':
       return `${on}. Syncing when the category wallpapers load…`;
     case 'failed':
-      return `${on}. Could not sync yet — keeping the previous rotation list; it will retry when the app returns to the foreground.`;
+      if (invalidReason) {
+        return `${on}. ${invalidReason}`;
+      }
+      return config.sourceType === 'category'
+        ? `${on}. Could not sync yet — keeping the previous rotation list; it will retry when the app returns to the foreground.`
+        : `${on}. Could not sync yet — it will retry when the app returns to the foreground.`;
     case 'unavailable':
       return `${on}. Native scheduler unavailable — rebuild the Android app.`;
     default:

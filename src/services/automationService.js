@@ -17,6 +17,8 @@ export const AUTOMATION_STORAGE_KEY = '@wallsync/automation_v1';
 export const AUTOMATION_CATEGORY_LAST_GOOD_KEY =
   '@wallsync/automation_category_last_good_v1';
 export const AUTOMATION_SUSPENDED_KEY = '@wallsync/automation_suspended_v1';
+export const AUTOMATION_PENDING_CANCELLATION_KEY =
+  '@wallsync/automation_pending_cancellation_v1';
 
 // Factory for unit tests; default instance below binds the storage module, the
 // real native module and the API base URL from JS config.
@@ -183,6 +185,40 @@ export function createAutomationService({
     );
   }
 
+  // Pending-cancellation marker (WS90): persisted BEFORE a native
+  // cancel is attempted (disable, invalid config, or suspending an
+  // obsolete schedule) and cleared only once cancellation is
+  // confirmed — or a later sync installs the requested config. If
+  // the cancel fails, or the app dies mid-attempt, the marker
+  // survives restart so hydration can restore the explicit
+  // unconfirmed state and retry, instead of the old schedule
+  // silently continuing behind a saved config that says otherwise.
+  // `signature` is the requested config the cancellation was for;
+  // `enabled` distinguishes disable (config saved off) from
+  // suspend/invalid (config saved on, schedule must pause/stop).
+  async function loadAutomationPendingCancellation() {
+    const stored = await readStoredJSON(
+      storage,
+      AUTOMATION_PENDING_CANCELLATION_KEY,
+      {},
+      isPlainStoredObject,
+    );
+    return typeof stored?.signature === 'string'
+      ? { signature: stored.signature, enabled: stored.enabled === true }
+      : null;
+  }
+
+  async function saveAutomationPendingCancellation(marker) {
+    await writeStoredJSON(
+      storage,
+      AUTOMATION_PENDING_CANCELLATION_KEY,
+      marker
+        ? { signature: marker.signature, enabled: marker.enabled === true }
+        : { signature: null, enabled: false },
+      isPlainStoredObject,
+    );
+  }
+
   const nativeReady = () =>
     platformOS === 'android' &&
     nativeModule &&
@@ -268,6 +304,8 @@ export function createAutomationService({
     saveCategoryLastGood,
     loadAutomationSuspended,
     saveAutomationSuspended,
+    loadAutomationPendingCancellation,
+    saveAutomationPendingCancellation,
     rotateNow,
     getAutomationStatus,
   };
@@ -289,5 +327,9 @@ export const loadCategoryLastGood = defaultService.loadCategoryLastGood;
 export const saveCategoryLastGood = defaultService.saveCategoryLastGood;
 export const loadAutomationSuspended = defaultService.loadAutomationSuspended;
 export const saveAutomationSuspended = defaultService.saveAutomationSuspended;
+export const loadAutomationPendingCancellation =
+  defaultService.loadAutomationPendingCancellation;
+export const saveAutomationPendingCancellation =
+  defaultService.saveAutomationPendingCancellation;
 export const rotateNow = defaultService.rotateNow;
 export const getAutomationStatus = defaultService.getAutomationStatus;

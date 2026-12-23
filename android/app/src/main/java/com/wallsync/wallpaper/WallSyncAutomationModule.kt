@@ -1,9 +1,11 @@
 package com.wallsync.wallpaper
 
 import android.content.Context
+import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.facebook.react.bridge.Arguments
@@ -13,6 +15,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Phase 7 bridge: schedule/cancel/rotateNow/getStatus for
@@ -46,10 +49,15 @@ class WallSyncAutomationModule(
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES)
         .addTag(TAG)
         .build()
-      WorkManager.getInstance(reactApplicationContext).enqueueUniquePeriodicWork(
-        UNIQUE_PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, request
-      )
-      promise.resolve(true)
+      val operation = WorkManager.getInstance(reactApplicationContext)
+        .enqueueUniquePeriodicWork(
+          UNIQUE_PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, request
+        )
+      // WS88: resolve only once WorkManager confirms the enqueue
+      // reached a terminal state. Resolving immediately let JS
+      // record a confirmed install (and clear its pending
+      // cancellation marker) for work that could still fail.
+      settleWithOperation(operation, promise, "Unable to schedule rotation.")
     } catch (e: Throwable) {
       promise.reject("AUTOMATION_FAILED", e.message ?: "Unable to schedule rotation.", e)
     }
@@ -58,8 +66,12 @@ class WallSyncAutomationModule(
   @ReactMethod
   fun cancel(promise: Promise) {
     try {
-      WorkManager.getInstance(reactApplicationContext).cancelUniqueWork(UNIQUE_PERIODIC)
-      promise.resolve(true)
+      val operation = WorkManager.getInstance(reactApplicationContext)
+        .cancelUniqueWork(UNIQUE_PERIODIC)
+      // WS88: JS treats a resolved cancel as confirmed suspension
+      // and stops retrying, so it must wait for WorkManager's
+      // terminal state; a failed cancellation rejects instead.
+      settleWithOperation(operation, promise, "Unable to cancel rotation.")
     } catch (e: Throwable) {
       promise.reject("AUTOMATION_FAILED", e.message ?: "Unable to cancel rotation.", e)
     }
@@ -121,6 +133,43 @@ class WallSyncAutomationModule(
     } catch (e: Throwable) {
       promise.reject("AUTOMATION_FAILED", e.message ?: "Unable to read rotation status.", e)
     }
+  }
+
+  /**
+   * Settle [promise] exactly once, only after [operation] reaches
+   * a terminal state: SUCCESS resolves, FAILURE (or a listener
+   * error) rejects so JS keeps the cancellation/install
+   * unconfirmed and retry-eligible (WS88).
+   */
+  private fun settleWithOperation(
+    operation: Operation,
+    promise: Promise,
+    failureMessage: String
+  ) {
+    val settled = AtomicBoolean(false)
+    operation.result.addListener(
+      {
+        if (!settled.compareAndSet(false, true)) return@addListener
+        try {
+          when (operation.result.get()) {
+            Operation.State.SUCCESS -> promise.resolve(true)
+            else -> promise.reject(
+              "AUTOMATION_FAILED",
+              failureMessage
+            )
+          }
+        } catch (e: Throwable) {
+          // ExecutionException wraps the WorkManager failure.
+          val cause = e.cause ?: e
+          promise.reject(
+            "AUTOMATION_FAILED",
+            cause.message ?: failureMessage,
+            cause
+          )
+        }
+      },
+      ContextCompat.getMainExecutor(reactApplicationContext)
+    )
   }
 
   private companion object {
