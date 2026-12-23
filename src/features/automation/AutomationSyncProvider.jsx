@@ -195,6 +195,30 @@ export function AutomationSyncProvider({ children }) {
   // the current config, never the one captured at fetch start.
   const latestRef = useRef({ config, context: null, categorySnapshot, loaded });
   const applyConfigRef = useRef(null);
+  // WS95: a requested config whose cancellation marker could not
+  // be persisted AND whose pre-emptive cancel was not confirmed.
+  // The previous config stays durable (and in memory); this is
+  // retried on foreground instead of being silently dropped.
+  const pendingRequestedConfigRef = useRef(null);
+  // WS96: every native-mutation workflow (apply, syncNow,
+  // debounced sync, suspend, rotate) runs through one FIFO queue.
+  // Overlapping schedule/cancel operations can therefore never
+  // complete out of order, and a stale completion can never clear
+  // a newer operation's marker or overwrite its state: the newer
+  // workflow simply has not started yet. Internal helpers below
+  // assume the caller already holds the queue; only the public
+  // wrappers enqueue, so queued workflows never deadlock on
+  // themselves.
+  const mutationQueueRef = useRef(Promise.resolve());
+  const enqueueMutation = useCallback(task => {
+    const run = mutationQueueRef.current.then(() => task());
+    // A failed workflow must not poison the queue for the next.
+    mutationQueueRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }, []);
 
   const persistLastGood = useCallback(() => {
     if (typeof saveCategoryLastGood === 'function') {
@@ -208,19 +232,41 @@ export function AutomationSyncProvider({ children }) {
     }
   }, []);
 
-  // WS90: write the marker before attempting cancellation (awaited
-  // so it is durable before native is touched; a storage failure
-  // must not block the cancel itself). Clearing is fire-and-forget
-  // but the ref drops immediately so no retry fires for a
-  // confirmed cancellation.
+  // WS90/WS95: write the marker before attempting cancellation
+  // (awaited so it is durable before native is touched) and
+  // report whether it actually persisted. A storage failure is
+  // explicit, never swallowed: callers may only make an
+  // incompatible config durable when the marker persisted, the
+  // cancellation is confirmed, or a replacement is installed.
+  // Clearing is fire-and-forget but the ref drops immediately so
+  // no retry fires for a confirmed cancellation.
   const persistPendingCancellation = useCallback(async marker => {
-    pendingCancellationRef.current = marker;
-    if (typeof saveAutomationPendingCancellation === 'function') {
-      try {
-        await saveAutomationPendingCancellation(marker);
-      } catch {
-        // Marker is best-effort durability; cancellation proceeds.
-      }
+    const record = { ...marker, persisted: false };
+    pendingCancellationRef.current = record;
+    if (typeof saveAutomationPendingCancellation !== 'function') {
+      return false;
+    }
+    try {
+      await saveAutomationPendingCancellation({
+        signature: marker.signature,
+        enabled: marker.enabled,
+      });
+      record.persisted = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+  // One native cancel attempt; true only on explicit confirmation.
+  const attemptCancelAutomation = useCallback(async () => {
+    if (typeof cancelAutomation !== 'function') {
+      return false;
+    }
+    try {
+      const result = await cancelAutomation();
+      return result?.cancelled === true;
+    } catch {
+      return false;
     }
   }, []);
   const clearPendingCancellation = useCallback(() => {
@@ -243,17 +289,42 @@ export function AutomationSyncProvider({ children }) {
   // touched — so the marker and the unconfirmed state must
   // survive for hydration/foreground retry.
   const syncWithCancellationMarker = useCallback(
-    async (cfg, syncContext, payloadForValidation) => {
+    async (cfg, syncContext, payloadForValidation, options = {}) => {
       const check = validateAutomation(cfg, payloadForValidation);
-      if (!cfg.enabled || !check.valid) {
-        await persistPendingCancellation({
+      if (
+        (!cfg.enabled || !check.valid) &&
+        !options.markerAlreadyPersisted &&
+        !options.cancellationAlreadyConfirmed
+      ) {
+        const markerPersisted = await persistPendingCancellation({
           signature: configSignature(cfg),
           enabled: cfg.enabled,
         });
+        if (!markerPersisted) {
+          // WS95: syncAutomation persists the config before it
+          // cancels, so without a durable marker it may only run
+          // once cancellation is already confirmed. Otherwise
+          // nothing is saved and the failure stays explicit.
+          const confirmed = await attemptCancelAutomation();
+          if (!confirmed) {
+            return {
+              config: cfg,
+              payload: payloadForValidation,
+              validation: check,
+              synced: false,
+              reason: 'marker-persistence-failed',
+            };
+          }
+          clearPendingCancellation();
+        }
       }
       return syncAutomation(cfg, syncContext);
     },
-    [persistPendingCancellation],
+    [
+      persistPendingCancellation,
+      attemptCancelAutomation,
+      clearPendingCancellation,
+    ],
   );
 
   // WS80/WS84: cancel native periodic work so an obsolete config
@@ -264,9 +335,20 @@ export function AutomationSyncProvider({ children }) {
   // preserves the installed signature, records an explicit
   // unconfirmed state, and stays retry-eligible on foreground.
   // Returns true only when suspension is confirmed.
-  const suspendNative = useCallback(
-    async (cfg, snapshotStatus) => {
+  const suspendNativeInternal = useCallback(
+    async (cfg, snapshotStatus, options = {}) => {
       const signature = configSignature(cfg);
+      // WS96: a suspend queued for a config that is no longer the
+      // latest requested one is stale — the newer workflow owns
+      // native state, and this cancel must not land after it.
+      const latest = latestRef.current.config;
+      if (
+        latest &&
+        (configSignature(latest) !== signature ||
+          latest.enabled !== cfg.enabled)
+      ) {
+        return false;
+      }
       if (suspendedForRef.current === signature) {
         updateSyncState({
           status: snapshotStatus === 'failed' ? 'failed' : 'pending',
@@ -278,17 +360,19 @@ export function AutomationSyncProvider({ children }) {
       // WS90: marker first — if this cancel fails or the app
       // dies mid-attempt, hydration restores the unconfirmed
       // state and retries instead of forgetting the old schedule
-      // may still be executing.
-      await persistPendingCancellation({ signature, enabled: true });
-      let confirmed = false;
-      if (typeof cancelAutomation === 'function') {
-        try {
-          const result = await cancelAutomation();
-          confirmed = result?.cancelled === true;
-        } catch {
-          confirmed = false;
-        }
+      // may still be executing. WS95: a marker that failed to
+      // persist is named in the failure message; the cancel is
+      // still attempted, and only its confirmation clears this.
+      let markerPersisted = options.markerAlreadyPersisted === true;
+      if (!markerPersisted && !options.cancellationAlreadyConfirmed) {
+        markerPersisted = await persistPendingCancellation({
+          signature,
+          enabled: true,
+        });
       }
+      const confirmed =
+        options.cancellationAlreadyConfirmed === true ||
+        (await attemptCancelAutomation());
       if (!confirmed) {
         updateSyncState({
           status: 'failed',
@@ -296,7 +380,9 @@ export function AutomationSyncProvider({ children }) {
           cancellationUnconfirmed: true,
         });
         setMessage(
-          'Saved. Could not confirm the previous schedule paused, so it may still run the old settings. It will retry when the app returns to the foreground.',
+          markerPersisted
+            ? 'Saved. Could not confirm the previous schedule paused, so it may still run the old settings. It will retry when the app returns to the foreground.'
+            : 'Could not save the retry marker or confirm the previous schedule paused, so it may still run the old settings. It will retry when the app returns to the foreground.',
         );
         return false;
       }
@@ -316,8 +402,14 @@ export function AutomationSyncProvider({ children }) {
       updateSyncState,
       persistSuspended,
       persistPendingCancellation,
+      attemptCancelAutomation,
       clearPendingCancellation,
     ],
+  );
+  const suspendNative = useCallback(
+    (cfg, snapshotStatus) =>
+      enqueueMutation(() => suspendNativeInternal(cfg, snapshotStatus)),
+    [enqueueMutation, suspendNativeInternal],
   );
 
   // Reconcile a completed sync attempt with any pending/retry
@@ -329,6 +421,20 @@ export function AutomationSyncProvider({ children }) {
       const wasWaiting = ['pending', 'failed'].includes(
         syncStateRef.current.status,
       );
+      if (result?.reason === 'marker-persistence-failed') {
+        // WS95: neither the marker nor the cancellation could be
+        // confirmed, and syncAutomation was never called, so the
+        // previous durable config and schedule are untouched.
+        updateSyncState({
+          status: 'failed',
+          nativeSuspended: false,
+          cancellationUnconfirmed: true,
+        });
+        setMessage(
+          'Could not save the retry marker or confirm the previous schedule stopped, so your previous settings are kept. It will retry when the app returns to the foreground.',
+        );
+        return;
+      }
       if (result?.reason === 'native-unavailable') {
         // WS93: reconcile the result BEFORE clearing anything.
         // Native-unavailable means the schedule/cancel never
@@ -644,15 +750,22 @@ export function AutomationSyncProvider({ children }) {
   // category items only ever come from that config's own
   // category/provider snapshot, never the previous selection's.
   const contextForConfig = useCallback(
-    (cfg, vaultManifestOverride) => ({
-      ...context,
-      vaultManifest: vaultManifestOverride ?? context.vaultManifest,
-      categoryWallpapers: snapshotForConfig(
-        cfg,
-        categorySnapshot,
-        lastGoodCategoryItemsRef.current,
-      ).items,
-    }),
+    (cfg, vaultManifestOverride) => {
+      // WS96: a queued apply executes against the latest
+      // context/snapshot at execution time, not the ones captured
+      // when it was invoked behind another mutation.
+      const baseContext = latestRef.current.context || context;
+      const snapshot = latestRef.current.categorySnapshot || categorySnapshot;
+      return {
+        ...baseContext,
+        vaultManifest: vaultManifestOverride ?? baseContext.vaultManifest,
+        categoryWallpapers: snapshotForConfig(
+          cfg,
+          snapshot,
+          lastGoodCategoryItemsRef.current,
+        ).items,
+      };
+    },
     [context, categorySnapshot],
   );
 
@@ -712,7 +825,7 @@ export function AutomationSyncProvider({ children }) {
    * fetch with no last-good list leaves the native payload alone;
    * the debounced effect syncs once the fetch settles.
    */
-  const syncNow = useCallback(async nextManifest => {
+  const syncNowInternal = useCallback(async nextManifest => {
     if (nextManifest) {
       setVaultManifest(nextManifest);
     }
@@ -753,7 +866,7 @@ export function AutomationSyncProvider({ children }) {
         installedSignatureRef.current &&
         installedSignatureRef.current !== configSignature(cfg)
       ) {
-        await suspendNative(cfg, snapshot.status);
+        await suspendNativeInternal(cfg, snapshot.status);
       }
       return false;
     }
@@ -775,11 +888,15 @@ export function AutomationSyncProvider({ children }) {
       return false;
     }
   }, [
-    suspendNative,
+    suspendNativeInternal,
     reconcileSyncResult,
     handleSyncFailure,
     syncWithCancellationMarker,
   ]);
+  const syncNow = useCallback(
+    nextManifest => enqueueMutation(() => syncNowInternal(nextManifest)),
+    [enqueueMutation, syncNowInternal],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -837,7 +954,10 @@ export function AutomationSyncProvider({ children }) {
           // installs via the debounced sync and clears it). This
           // takes precedence over the suspended marker: pending
           // means cancellation was never confirmed.
-          pendingCancellationRef.current = persistedPendingCancellation;
+          pendingCancellationRef.current = {
+            ...persistedPendingCancellation,
+            persisted: true,
+          };
           pendingRestoredRef.current = true;
           updateSyncState({
             status: 'failed',
@@ -904,6 +1024,15 @@ export function AutomationSyncProvider({ children }) {
       setCategoryFetchNonce(nonce => nonce + 1);
       setSyncRetryNonce(nonce => nonce + 1);
       if (syncStateRef.current.cancellationUnconfirmed) {
+        // WS95: a change that was never made durable (marker and
+        // cancel both failed) retries as itself; the preserved
+        // previous config must not be re-applied over it.
+        const pendingRequested = pendingRequestedConfigRef.current;
+        if (pendingRequested && applyConfigRef.current) {
+          pendingRequestedConfigRef.current = null;
+          applyConfigRef.current(pendingRequested);
+          return;
+        }
         const latest = latestRef.current.config;
         // WS90: if the requested config can now install (valid,
         // snapshot ready), the debounced sync above replaces the
@@ -948,7 +1077,7 @@ export function AutomationSyncProvider({ children }) {
     suspendNative,
   ]);
 
-  const applyConfig = useCallback(
+  const applyConfigInternal = useCallback(
     async next => {
       // WS76: never persist from defaults before hydration, and
       // never persist at all after a failed read.
@@ -960,7 +1089,12 @@ export function AutomationSyncProvider({ children }) {
         return;
       }
       const normalized = normalizeAutomation(next);
-      setConfig(normalized);
+      // WS96: execution-time previous config (this apply may have
+      // queued behind another mutation).
+      const previousConfig = latestRef.current.config || config;
+      // A newer request supersedes a preserved WS95 retry; the
+      // retry itself re-arms below if it fails the same way.
+      pendingRequestedConfigRef.current = null;
       const nextContext = contextForConfig(normalized);
       const nextPayload = buildAutomationPayload(normalized, {
         ...nextContext,
@@ -979,21 +1113,63 @@ export function AutomationSyncProvider({ children }) {
       // same-config refresh owes no cancellation and writes no
       // marker; an already-unconfirmed cancellation is refreshed
       // to the newest requested config.
+      //
+      // WS95: if the marker itself cannot be persisted, the
+      // config may only become durable after cancellation is
+      // confirmed (or, below, a replacement installs). So attempt
+      // the cancel now, before setConfig/save/sync: confirmed
+      // means the old schedule is gone and saving is safe; not
+      // confirmed means the previous config stays durable and in
+      // memory, the failure is explicit, and the requested
+      // config is kept for foreground retry.
       const requestedSignature = configSignature(normalized);
       const incompatible =
-        requestedSignature !== configSignature(config) &&
+        (requestedSignature !== configSignature(previousConfig) ||
+          normalized.enabled !== previousConfig.enabled) &&
         installedSignatureRef.current !== requestedSignature;
-      if (incompatible || syncStateRef.current.cancellationUnconfirmed) {
-        await persistPendingCancellation({
+      const check = validateAutomation(normalized, nextPayload);
+      const cancellationOwed =
+        incompatible ||
+        !normalized.enabled ||
+        !check.valid ||
+        syncStateRef.current.cancellationUnconfirmed;
+      let markerPersisted = false;
+      let cancellationConfirmed = false;
+      if (cancellationOwed) {
+        markerPersisted = await persistPendingCancellation({
           signature: requestedSignature,
           enabled: normalized.enabled,
         });
+        if (!markerPersisted) {
+          cancellationConfirmed = await attemptCancelAutomation();
+          if (!cancellationConfirmed) {
+            pendingRequestedConfigRef.current = normalized;
+            updateSyncState({
+              status: 'failed',
+              nativeSuspended: false,
+              cancellationUnconfirmed: true,
+            });
+            setMessage(
+              'Could not save the retry marker or confirm the previous schedule stopped, so your previous settings are kept. It will retry when the app returns to the foreground.',
+            );
+            return;
+          }
+          // Old schedule confirmed gone: no obligation remains.
+          clearPendingCancellation();
+          installedSignatureRef.current = null;
+          lastSyncedSignatureRef.current = '';
+          suspendedForRef.current = null;
+        }
       }
+      setConfig(normalized);
+      latestRef.current = { ...latestRef.current, config: normalized };
+      const currentSnapshot =
+        latestRef.current.categorySnapshot || categorySnapshot;
       if (
         !canPushPayload(
           normalized,
           nextPayload,
-          categorySnapshot,
+          currentSnapshot,
           lastGoodCategoryItemsRef.current,
         )
       ) {
@@ -1010,13 +1186,14 @@ export function AutomationSyncProvider({ children }) {
         await saveAutomation(normalized);
         const snapshot = snapshotForConfig(
           normalized,
-          categorySnapshot,
+          currentSnapshot,
           lastGoodCategoryItemsRef.current,
         );
         const signature = configSignature(normalized);
         const sameConfigRefresh =
           !syncStateRef.current.cancellationUnconfirmed &&
-          ((config.enabled && configSignature(config) === signature) ||
+          ((previousConfig.enabled &&
+            configSignature(previousConfig) === signature) ||
             installedSignatureRef.current === signature);
         if (sameConfigRefresh && suspendedForRef.current !== signature) {
           updateSyncState({
@@ -1029,9 +1206,13 @@ export function AutomationSyncProvider({ children }) {
               : 'Saved. Auto-rotation will sync when the category wallpapers load.',
           );
         } else {
-          const confirmed = await suspendNative(
+          const confirmed = await suspendNativeInternal(
             normalized,
             snapshot.status,
+            {
+              markerAlreadyPersisted: markerPersisted,
+              cancellationAlreadyConfirmed: cancellationConfirmed,
+            },
           );
           if (confirmed) {
             setMessage(
@@ -1054,6 +1235,10 @@ export function AutomationSyncProvider({ children }) {
           normalized,
           nextContext,
           nextPayload,
+          {
+            markerAlreadyPersisted: markerPersisted,
+            cancellationAlreadyConfirmed: cancellationConfirmed,
+          },
         );
       } catch {
         handleSyncFailure(normalized, nextPayload);
@@ -1063,7 +1248,9 @@ export function AutomationSyncProvider({ children }) {
         lastSyncedSignatureRef.current = JSON.stringify(result.payload);
       }
       reconcileSyncResult(normalized, result);
-      if (result.reason === 'native-unavailable' && !normalized.enabled) {
+      if (result.reason === 'marker-persistence-failed') {
+        // Reconcile already set the explicit WS95 message/state.
+      } else if (result.reason === 'native-unavailable' && !normalized.enabled) {
         // WS93: never report "off" when the cancel never reached
         // native; reconcile already set the unconfirmed state.
         setMessage(
@@ -1097,13 +1284,19 @@ export function AutomationSyncProvider({ children }) {
       config,
       contextForConfig,
       categorySnapshot,
-      suspendNative,
+      suspendNativeInternal,
       updateSyncState,
       reconcileSyncResult,
       handleSyncFailure,
       syncWithCancellationMarker,
       persistPendingCancellation,
+      attemptCancelAutomation,
+      clearPendingCancellation,
     ],
+  );
+  const applyConfig = useCallback(
+    next => enqueueMutation(() => applyConfigInternal(next)),
+    [enqueueMutation, applyConfigInternal],
   );
   useEffect(() => {
     applyConfigRef.current = applyConfig;
@@ -1206,28 +1399,46 @@ export function AutomationSyncProvider({ children }) {
       return undefined;
     }
     const timer = setTimeout(() => {
-      // WS89: dedupe only against a confirmed-installed schedule.
-      // A payload signature alone must never suppress reinstall
-      // after a confirmed cancellation removed that schedule
-      // (sole favourite removed, then restored identically).
-      if (
-        signature === lastSyncedSignatureRef.current &&
-        installedSignatureRef.current === configSignature(config)
-      ) {
-        return;
-      }
-      syncWithCancellationMarker(config, context, nextPayload)
-        .then(result => {
+      // WS96: queued behind any in-flight mutation, and skipped
+      // if a newer config was requested meanwhile — a stale
+      // debounced sync must never install/cancel over it, clear
+      // its marker, or overwrite its state.
+      enqueueMutation(async () => {
+        const latest = latestRef.current.config;
+        if (
+          latest &&
+          (configSignature(latest) !== configSignature(config) ||
+            latest.enabled !== config.enabled)
+        ) {
+          return;
+        }
+        // WS89: dedupe only against a confirmed-installed
+        // schedule. A payload signature alone must never suppress
+        // reinstall after a confirmed cancellation removed that
+        // schedule (sole favourite removed, then restored
+        // identically).
+        if (
+          signature === lastSyncedSignatureRef.current &&
+          installedSignatureRef.current === configSignature(config)
+        ) {
+          return;
+        }
+        try {
+          const result = await syncWithCancellationMarker(
+            config,
+            context,
+            nextPayload,
+          );
           if (result.synced) {
             lastSyncedSignatureRef.current = JSON.stringify(result.payload);
           }
           reconcileSyncResult(config, result);
-        })
-        .catch(() => {
+        } catch {
           // WS82/WS84: automatic failure reconciles the message
           // and arms the foreground retry.
           handleSyncFailure(config, nextPayload);
-        });
+        }
+      });
     }, 600);
     return () => clearTimeout(timer);
   }, [
@@ -1242,9 +1453,10 @@ export function AutomationSyncProvider({ children }) {
     reconcileSyncResult,
     handleSyncFailure,
     syncWithCancellationMarker,
+    enqueueMutation,
   ]);
 
-  const handleRotateNow = useCallback(async () => {
+  const handleRotateNowInternal = useCallback(async () => {
     if (!loaded) {
       setMessage(
         loadError ||
@@ -1252,15 +1464,19 @@ export function AutomationSyncProvider({ children }) {
       );
       return;
     }
-    const nextPayload = buildAutomationPayload(config, {
-      ...context,
+    // WS96: execution-time config/context (may have queued).
+    const cfg = latestRef.current.config || config;
+    const ctx = latestRef.current.context || context;
+    const snapshot = latestRef.current.categorySnapshot || categorySnapshot;
+    const nextPayload = buildAutomationPayload(cfg, {
+      ...ctx,
       apiBaseUrl: API_BASE_URL,
     });
     if (
       !snapshotReady(
-        config,
+        cfg,
         nextPayload,
-        categorySnapshot,
+        snapshot,
         lastGoodCategoryItemsRef.current,
       )
     ) {
@@ -1271,18 +1487,18 @@ export function AutomationSyncProvider({ children }) {
       // pending/failed and no last-good list it would wipe the
       // stored offline list. Wait for the fetch.
       setMessage(
-        categorySnapshot.status === 'failed'
+        snapshot.status === 'failed'
           ? 'Could not load category wallpapers — keeping the previous rotation list. Check connection and try again.'
           : 'Category wallpapers are still loading — try again in a moment.',
       );
-      if (categorySnapshot.status === 'failed') {
+      if (snapshot.status === 'failed') {
         setCategoryFetchNonce(nonce => nonce + 1);
       }
       return;
     }
     setRotating(true);
     try {
-      await rotateNow(config, context);
+      await rotateNow(cfg, ctx);
       setMessage('Rotation queued — wallpaper will change shortly.');
       setTimeout(() => {
         getAutomationStatus()
@@ -1303,6 +1519,10 @@ export function AutomationSyncProvider({ children }) {
       setRotating(false);
     }
   }, [loaded, loadError, config, context, categorySnapshot]);
+  const handleRotateNow = useCallback(
+    () => enqueueMutation(() => handleRotateNowInternal()),
+    [enqueueMutation, handleRotateNowInternal],
+  );
 
   const value = useMemo(
     () => ({

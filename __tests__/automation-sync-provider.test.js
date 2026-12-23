@@ -1462,4 +1462,329 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(mockPendingCancellation.marker).toBeNull();
     await ReactTestRenderer.act(async () => renderer2.unmount());
   });
+  // --- WS95: marker persistence failure is explicit ---
+  test('WS95 marker rejects but cancel confirms: config durable only after cancel', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    saveAutomation.mockClear();
+    cancelAutomation.mockClear();
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    // Cancel confirmed first, only then was the category config
+    // saved; old schedule gone, explicit suspended state.
+    expect(cancelAutomation).toHaveBeenCalledTimes(1);
+    expect(
+      cancelAutomation.mock.invocationCallOrder[0],
+    ).toBeLessThan(saveAutomation.mock.invocationCallOrder[0]);
+    expect(saveAutomation).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceType: 'category' }),
+    );
+    expect(syncApi.config.sourceType).toBe('category');
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS95 marker and cancel both fail: previous config preserved, restart consistent', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    saveAutomation.mockClear();
+    syncAutomation.mockClear();
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    // Nothing durable changed: no save, no sync, in-memory and
+    // native still on the previous config, failure explicit.
+    expect(saveAutomation).not.toHaveBeenCalled();
+    expect(syncAutomation).not.toHaveBeenCalled();
+    expect(syncApi.config.sourceType).toBe('favourites');
+    expect(syncApi.config.enabled).toBe(true);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(syncApi.message).toMatch(/previous settings are kept/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+
+    // Restart loads the preserved config with no marker and the
+    // matching schedule — no phantom category config.
+    const renderer2 = await renderTree(['a'], false);
+    await advance(700);
+    expect(syncApi.config.sourceType).toBe('favourites');
+    expect(mockPendingCancellation.marker).toBeNull();
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    await ReactTestRenderer.act(async () => renderer2.unmount());
+  });
+
+  test('WS95 transient marker failure retries requested config on foreground', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    expect(syncApi.config.sourceType).toBe('favourites');
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+
+    // Storage/native back: foreground applies the preserved
+    // requested config, not the old one.
+    await fg.foreground();
+    await advance(700);
+    expect(syncApi.config.sourceType).toBe('category');
+    expect(saveAutomation).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceType: 'category' }),
+    );
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    expect(mockPendingCancellation.marker).toBeNull();
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS95 marker rejects, cancel confirms, replacement installs', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    cancelAutomation.mockClear();
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig({ ...mockConfig, intervalHours: 12 });
+    });
+    expect(cancelAutomation).toHaveBeenCalledTimes(1);
+    expect(syncApi.config.intervalHours).toBe(12);
+    expect(mockScheduler.installed.config.intervalHours).toBe(12);
+    expect(syncApi.syncState.status).toBe('synced');
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS95 disable with marker+cancel failure keeps previous config until foreground', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    syncAutomation.mockClear();
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig({ ...mockConfig, enabled: false });
+    });
+    // Disabled config never became durable or in-memory.
+    expect(syncAutomation).not.toHaveBeenCalled();
+    expect(syncApi.config.enabled).toBe(true);
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(syncApi.message).toMatch(/previous settings are kept/);
+
+    await fg.foreground();
+    await advance(700);
+    expect(syncApi.config.enabled).toBe(false);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.status).toBe('disabled');
+    expect(mockPendingCancellation.marker).toBeNull();
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS95 invalid debounced sync with marker+cancel failure never saves, foreground confirms', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    syncAutomation.mockClear();
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    await updateTree(renderer, [], false);
+    await advance(700);
+    // syncAutomation (which persists before cancelling) was not
+    // called; old schedule explicit-unconfirmed, not silently on.
+    expect(syncAutomation).not.toHaveBeenCalled();
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(syncApi.message).toMatch(/previous settings are kept/);
+
+    await fg.foreground();
+    await advance(700);
+    expect(mockScheduler.installed).toBeNull();
+    expect(mockPendingCancellation.marker).toBeNull();
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS96: native mutations are serialised ---
+  test('WS96 deferred install completes before queued disable starts', async () => {
+    let resolveSync;
+    syncAutomation.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSync = resolve;
+        }),
+    );
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(syncAutomation).toHaveBeenCalledTimes(1);
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig({ ...mockConfig, enabled: false });
+    });
+    await advance(50);
+    // Disable has not started: no second sync, no marker write,
+    // config not yet flipped.
+    expect(syncAutomation).toHaveBeenCalledTimes(1);
+    expect(saveAutomationPendingCancellation).not.toHaveBeenCalled();
+    expect(syncApi.config.enabled).toBe(true);
+
+    mockScheduler.installed = { config: mockConfig, payload: {} };
+    await ReactTestRenderer.act(async () => {
+      resolveSync({
+        config: mockConfig,
+        payload: {},
+        validation: { valid: true, errors: [], warnings: [] },
+        synced: true,
+      });
+    });
+    await advance(50);
+    expect(syncAutomation).toHaveBeenCalledTimes(2);
+    expect(syncAutomation.mock.calls[1][0].enabled).toBe(false);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.status).toBe('disabled');
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS96 deferred suspend cancel cannot kill queued replacement install', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    syncAutomation.mockClear();
+    let resolveCancel;
+    cancelAutomation.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveCancel = resolve;
+        }),
+    );
+    deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig(categoryConfig());
+    });
+    await advance(50);
+    expect(cancelAutomation).toHaveBeenCalledTimes(1);
+    expect(syncApi.config.sourceType).toBe('category');
+
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig({ ...mockConfig });
+    });
+    await advance(50);
+    // Replacement install waits behind the in-flight cancel.
+    expect(syncAutomation).not.toHaveBeenCalled();
+
+    await ReactTestRenderer.act(async () => {
+      resolveCancel({ cancelled: true });
+    });
+    await advance(50);
+    expect(syncAutomation).toHaveBeenCalledTimes(1);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    expect(syncApi.syncState.status).toBe('synced');
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS96 deferred disable completion does not clear queued enable', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    syncAutomation.mockClear();
+    let resolveSync;
+    syncAutomation.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSync = resolve;
+        }),
+    );
+    const disabled = { ...mockConfig, enabled: false };
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig(disabled);
+    });
+    await advance(50);
+    expect(syncAutomation).toHaveBeenCalledTimes(1);
+    expect(mockPendingCancellation.marker.enabled).toBe(false);
+
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig({ ...mockConfig, intervalHours: 12 });
+    });
+    await advance(50);
+    expect(syncAutomation).toHaveBeenCalledTimes(1);
+    expect(syncApi.config.enabled).toBe(false);
+    expect(mockPendingCancellation.marker.enabled).toBe(false);
+
+    mockScheduler.installed = null;
+    await ReactTestRenderer.act(async () => {
+      resolveSync({
+        config: disabled,
+        payload: {},
+        validation: { valid: true, errors: [], warnings: [] },
+        synced: false,
+        reason: 'disabled',
+      });
+    });
+    await advance(50);
+    expect(syncAutomation).toHaveBeenCalledTimes(2);
+    expect(mockScheduler.installed.config.intervalHours).toBe(12);
+    expect(syncApi.syncState.status).toBe('synced');
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS96 deferred rotate completes before queued disable', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    syncAutomation.mockClear();
+    let resolveRotate;
+    rotateNow.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRotate = resolve;
+        }),
+    );
+    await ReactTestRenderer.act(async () => {
+      syncApi.handleRotateNow();
+    });
+    await advance(50);
+    expect(rotateNow).toHaveBeenCalledTimes(1);
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig({ ...mockConfig, enabled: false });
+    });
+    await advance(50);
+    expect(syncAutomation).not.toHaveBeenCalled();
+
+    await ReactTestRenderer.act(async () => {
+      resolveRotate({});
+    });
+    await advance(50);
+    expect(syncAutomation).toHaveBeenCalledTimes(1);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.status).toBe('disabled');
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
 });
