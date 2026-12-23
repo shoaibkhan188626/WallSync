@@ -1787,4 +1787,156 @@ describe('WS62 automation sync survives panel collapse', () => {
     await ReactTestRenderer.act(async () => renderer.unmount());
   });
 
+  // --- WS97: preserved request is an independent obligation ---
+  test('WS97 pending request survives unrelated syncNow success, foreground retries it', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    expect(syncApi.pendingRequestedConfig.sourceType).toBe('category');
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+
+    // Unrelated vault-style resync of the preserved old config
+    // succeeds — it must not discharge the category request.
+    await ReactTestRenderer.act(async () => {
+      await syncApi.syncNow();
+    });
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    expect(syncApi.pendingRequestedConfig.sourceType).toBe('category');
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(syncApi.message).toMatch(/previous settings are kept/);
+
+    await fg.foreground();
+    await advance(700);
+    expect(syncApi.config.sourceType).toBe('category');
+    expect(syncApi.pendingRequestedConfig).toBeNull();
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS97 pending disable survives intervening favourite sync, foreground applies it', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig({ ...mockConfig, enabled: false });
+    });
+    expect(syncApi.pendingRequestedConfig.enabled).toBe(false);
+
+    // Favourite change debounced-syncs the still-enabled old
+    // config successfully in the meantime.
+    await updateTree(renderer, ['a', 'b'], false);
+    await advance(700);
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(syncApi.pendingRequestedConfig.enabled).toBe(false);
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+
+    await fg.foreground();
+    await advance(700);
+    expect(syncApi.config.enabled).toBe(false);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.pendingRequestedConfig).toBeNull();
+    expect(syncApi.syncState.status).toBe('disabled');
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS98: queued debounced sync rebuilds at execution ---
+  test('WS98 queued empty-favourites debounce rebuilds A-empty-A to final A payload', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.payload.snapshotUrls).toHaveLength(1);
+    syncAutomation.mockClear();
+    let resolveRotate;
+    rotateNow.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRotate = resolve;
+        }),
+    );
+    await ReactTestRenderer.act(async () => {
+      syncApi.handleRotateNow();
+    });
+    await advance(50);
+    // Empty favourites debounce fires and queues behind rotate.
+    await updateTree(renderer, [], false);
+    await advance(700);
+    expect(syncAutomation).not.toHaveBeenCalled();
+    // Restored before the queued sync executes.
+    await updateTree(renderer, ['a'], false);
+    await ReactTestRenderer.act(async () => {
+      resolveRotate({});
+    });
+    await advance(50);
+    // Final native payload is A; the stale empty payload never
+    // cancelled the schedule.
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(
+      mockScheduler.installed.payload.snapshotUrls[0],
+    ).toMatch(/a-full/);
+    const cancelled = syncAutomation.mock.calls.some(
+      ([cfg, ctx]) => ctx.favoriteWallpapers.length === 0,
+    );
+    expect(cancelled).toBe(false);
+    await advance(700);
+    expect(mockScheduler.installed.payload.snapshotUrls).toHaveLength(1);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS98 queued collection debounce rebuilds to final collection payload', async () => {
+    loadAutomationResult.mockResolvedValueOnce({
+      config: {
+        ...mockConfig,
+        sourceType: 'collection',
+        collectionId: 'c1',
+      },
+      status: 'ready',
+      error: null,
+    });
+    const renderer = await renderTree(['a', 'b'], false, [
+      { id: 'c1', wallpaperIds: ['a'] },
+    ]);
+    await advance(700);
+    expect(mockScheduler.installed.payload.snapshotUrls[0]).toMatch(/a-full/);
+    syncAutomation.mockClear();
+    let resolveRotate;
+    rotateNow.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRotate = resolve;
+        }),
+    );
+    await ReactTestRenderer.act(async () => {
+      syncApi.handleRotateNow();
+    });
+    await advance(50);
+    await updateTree(renderer, ['a', 'b'], false, [
+      { id: 'c1', wallpaperIds: [] },
+    ]);
+    await advance(700);
+    expect(syncAutomation).not.toHaveBeenCalled();
+    await updateTree(renderer, ['a', 'b'], false, [
+      { id: 'c1', wallpaperIds: ['b'] },
+    ]);
+    await ReactTestRenderer.act(async () => {
+      resolveRotate({});
+    });
+    await advance(50);
+    expect(mockScheduler.installed.payload.snapshotUrls).toHaveLength(1);
+    expect(mockScheduler.installed.payload.snapshotUrls[0]).toMatch(/b-full/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
 });
