@@ -15,9 +15,11 @@ import {
 import {
   cancelAutomation,
   loadAutomationResult,
+  loadAutomationSuspended,
   loadCategoryLastGood,
   rotateNow,
   saveAutomation,
+  saveAutomationSuspended,
   saveCategoryLastGood,
   syncAutomation,
 } from '../src/services/automationService';
@@ -28,6 +30,9 @@ import {
 import { ThemeProvider } from '../src/app/providers/ThemeProvider';
 import { VaultPanel } from '../src/features/vault/components/VaultPanel';
 import { fetchDiscoverWallpapers } from '../src/services/wallpaperApi';
+import { AppState } from 'react-native';
+import { formatAutomationStatus } from '../src/features/automation/automationStatus';
+import { normalizeAutomation } from '../src/utils/automation';
 
 const mockConfig = {
   enabled: true,
@@ -60,23 +65,29 @@ jest.mock('../src/services/automationService', () => ({
   })),
   saveAutomation: jest.fn(async config => config),
   syncAutomation: jest.fn(async (config, context) => {
-    const { buildAutomationPayload } = require('../src/utils/automation');
+    // WS85: reproduce real validation/install semantics.
+    const {
+      buildAutomationPayload,
+      validateAutomation,
+    } = require('../src/utils/automation');
     const { API_BASE_URL } = require('../src/config/api');
     const payload = buildAutomationPayload(config, {
       ...context,
       apiBaseUrl: API_BASE_URL,
     });
-    if (config.enabled) {
+    const validation = validateAutomation(config, payload);
+    if (config.enabled && validation.valid) {
       mockScheduler.installed = { config, payload };
-    } else {
-      mockScheduler.installed = null;
+      return { config, payload, validation, synced: true };
     }
+    mockScheduler.installed = null;
+    mockScheduler.cancels += 1;
     return {
       config,
       payload,
-      validation: { valid: true, errors: [], warnings: [] },
-      synced: Boolean(config.enabled),
-      reason: config.enabled ? undefined : 'disabled',
+      validation,
+      synced: false,
+      reason: config.enabled ? 'invalid' : 'disabled',
     };
   }),
   cancelAutomation: jest.fn(async () => {
@@ -85,6 +96,8 @@ jest.mock('../src/services/automationService', () => ({
     return { cancelled: true };
   }),
   loadCategoryLastGood: jest.fn(async () => ({})),
+  loadAutomationSuspended: jest.fn(async () => null),
+  saveAutomationSuspended: jest.fn(async () => {}),
   saveCategoryLastGood: jest.fn(async () => ({})),
   rotateNow: jest.fn(async () => ({})),
   getAutomationStatus: jest.fn(async () => null),
@@ -528,6 +541,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'pending',
       nativeSuspended: true,
+      cancellationUnconfirmed: false,
     });
 
     await ReactTestRenderer.act(async () =>
@@ -536,6 +550,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'failed',
       nativeSuspended: true,
+      cancellationUnconfirmed: false,
     });
     expect(syncApi.message).toMatch(/previous schedule stays paused/);
     expect(mockScheduler.installed).toBeNull();
@@ -554,6 +569,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'synced',
       nativeSuspended: false,
+      cancellationUnconfirmed: false,
     });
     expect(syncApi.message).toMatch(/Auto-rotation synced/);
     await ReactTestRenderer.act(async () => renderer.unmount());
@@ -599,6 +615,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'pending',
       nativeSuspended: false,
+      cancellationUnconfirmed: false,
     });
 
     await ReactTestRenderer.act(async () => {
@@ -629,6 +646,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'pending',
       nativeSuspended: true,
+      cancellationUnconfirmed: false,
     });
 
     await ReactTestRenderer.act(async () => pending.resolve(okFetch(['cat1'])));
@@ -662,6 +680,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'failed',
       nativeSuspended: true,
+      cancellationUnconfirmed: false,
     });
     expect(mockScheduler.installed).toBeNull();
     await ReactTestRenderer.act(async () => renderer.unmount());
@@ -677,6 +696,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'pending',
       nativeSuspended: false,
+      cancellationUnconfirmed: false,
     });
 
     // Re-applying the exact same config is a refresh, not an
@@ -694,6 +714,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'failed',
       nativeSuspended: false,
+      cancellationUnconfirmed: false,
     });
     expect(syncApi.message).toMatch(/keeping the previous rotation list/);
     await ReactTestRenderer.act(async () => renderer.unmount());
@@ -710,6 +731,7 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(syncApi.syncState).toEqual({
       status: 'disabled',
       nativeSuspended: false,
+      cancellationUnconfirmed: false,
     });
     expect(syncApi.message).toMatch(/Auto-rotation is off/);
     await ReactTestRenderer.act(async () => pending.resolve(okFetch(['cat1'])));
@@ -789,6 +811,231 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(rotateNow).not.toHaveBeenCalled();
     expect(syncApi.message).toMatch(/Could not load category/);
     await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+
+  // --- WS84 transactional cancellation ---
+  const captureForeground = () => {
+    let handler;
+    const spy = jest
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation((event, cb) => {
+        if (event === 'change') handler = cb;
+        return { remove: jest.fn() };
+      });
+    return {
+      spy,
+      foreground: async () => {
+        await ReactTestRenderer.act(async () => {
+          handler?.('active');
+        });
+        await advance(50);
+      },
+    };
+  };
+
+  test('WS84 cancel rejection preserves installed, unconfirmed, foreground retry succeeds', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    // Not confirmed: installed preserved, explicit unconfirmed.
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    expect(syncApi.syncState).toEqual({
+      status: 'failed',
+      nativeSuspended: false,
+      cancellationUnconfirmed: true,
+    });
+    expect(syncApi.message).toMatch(/Could not confirm the previous schedule paused/);
+    expect(saveAutomationSuspended).not.toHaveBeenCalledWith(
+      expect.any(String),
+    );
+
+    deferredFetch(); // foreground fetch retry stays pending
+    await fg.foreground();
+    expect(cancelAutomation.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    expect(saveAutomationSuspended).toHaveBeenCalledWith(expect.any(String));
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS84 cancelled:false preserves installed and stays retry-eligible while unavailable', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    cancelAutomation.mockResolvedValue({ cancelled: false });
+    deferredFetch();
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig());
+    });
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(syncApi.syncState.nativeSuspended).toBe(false);
+
+    deferredFetch();
+    await fg.foreground();
+    // Still unavailable: still unconfirmed, still retry-eligible.
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    cancelAutomation.mockImplementation(async () => {
+      mockScheduler.installed = null;
+      mockScheduler.cancels += 1;
+      return { cancelled: true };
+    });
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS84 disable failure is explicit and foreground retry confirms off', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).not.toBeNull();
+    syncAutomation.mockRejectedValueOnce(new Error('native down'));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig({ ...mockConfig, enabled: false });
+    });
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(syncApi.message).toMatch(/could not confirm the previous schedule stopped/);
+    expect(mockScheduler.installed).not.toBeNull();
+
+    await fg.foreground();
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState).toEqual({
+      status: 'disabled',
+      nativeSuspended: false,
+      cancellationUnconfirmed: false,
+    });
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS85 invalid empty-favourites payload never promoted via dedupe on foreground', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree([], false);
+    await advance(700);
+    expect(syncAutomation).toHaveBeenCalled();
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.status).toBe('failed');
+    const callsBefore = syncAutomation.mock.calls.length;
+    await fg.foreground();
+    await advance(700);
+    // Retried, still invalid — never reconciled as synced.
+    expect(syncAutomation.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(syncApi.syncState.status).toBe('failed');
+    expect(mockScheduler.installed).toBeNull();
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS86 markFailed reads latest config ---
+  test('WS86 disable during fetch then rejection keeps disabled state', async () => {
+    loadCategory();
+    const pending = deferredFetch();
+    const renderer = await renderTree(['a'], false);
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig({ enabled: false }));
+    });
+    expect(syncApi.syncState.status).toBe('disabled');
+    await ReactTestRenderer.act(async () =>
+      pending.reject(new Error('offline')),
+    );
+    expect(syncApi.syncState.status).toBe('disabled');
+    expect(syncApi.message).toMatch(/Auto-rotation is off/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS86 target change during fetch then rejection reports paused', async () => {
+    loadCategory();
+    const pending = deferredFetch();
+    const renderer = await renderTree(['a'], false);
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig({ target: 'home' }));
+    });
+    await ReactTestRenderer.act(async () =>
+      pending.reject(new Error('offline')),
+    );
+    expect(syncApi.syncState).toEqual({
+      status: 'failed',
+      nativeSuspended: true,
+      cancellationUnconfirmed: false,
+    });
+    expect(syncApi.message).toMatch(/previous schedule stays paused/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS86 constraint change during fetch then rejection reports paused', async () => {
+    loadCategory();
+    const pending = deferredFetch();
+    const renderer = await renderTree(['a'], false);
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(categoryConfig({ wifiOnly: true }));
+    });
+    await ReactTestRenderer.act(async () =>
+      pending.reject(new Error('offline')),
+    );
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+    expect(syncApi.message).toMatch(/previous schedule stays paused/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('suspended state persists across restart for same saved config', async () => {
+    const { enabled, ...rest } = normalizeAutomation(categoryConfig());
+    loadAutomationSuspended.mockResolvedValueOnce(JSON.stringify(rest));
+    loadCategory();
+    fetchDiscoverWallpapers.mockRejectedValueOnce(new Error('offline'));
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(cancelAutomation).not.toHaveBeenCalled();
+    expect(syncApi.syncState).toEqual({
+      status: 'failed',
+      nativeSuspended: true,
+      cancellationUnconfirmed: false,
+    });
+    expect(syncApi.message).toMatch(/previous schedule stays paused/);
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS87 shared formatter covers suspended/paused/unconfirmed', () => {
+    const cfg = categoryConfig();
+    expect(
+      formatAutomationStatus({
+        config: cfg,
+        syncState: { status: 'failed', nativeSuspended: true },
+      }),
+    ).toMatch(/Previous schedule paused/);
+    expect(
+      formatAutomationStatus({
+        config: cfg,
+        syncState: {
+          status: 'failed',
+          nativeSuspended: false,
+          cancellationUnconfirmed: true,
+        },
+      }),
+    ).toMatch(/could not confirm the previous schedule paused/);
+    expect(
+      formatAutomationStatus({
+        config: { ...cfg, enabled: false },
+        syncState: { status: 'failed', cancellationUnconfirmed: true },
+        prefix: true,
+      }),
+    ).toMatch(/could not confirm the previous schedule stopped/);
+    expect(
+      formatAutomationStatus({
+        config: cfg,
+        syncState: { status: 'pending', nativeSuspended: false },
+        prefix: true,
+      }),
+    ).toMatch(/Auto-rotation on/);
   });
 
   // --- WS76 hydration ---

@@ -24,9 +24,11 @@ import {
   getAutomationStatus,
   loadAutomation,
   loadAutomationResult,
+  loadAutomationSuspended,
   loadCategoryLastGood,
   rotateNow,
   saveAutomation,
+  saveAutomationSuspended,
   saveCategoryLastGood,
   syncAutomation,
 } from '../../services/automationService';
@@ -162,17 +164,25 @@ export function AutomationSyncProvider({ children }) {
   const [syncState, setSyncState] = useState({
     status: 'idle',
     nativeSuspended: false,
+    cancellationUnconfirmed: false,
   });
   const syncStateRef = useRef(syncState);
   const updateSyncState = useCallback(next => {
-    syncStateRef.current = next;
-    setSyncState(next);
+    const normalized = { cancellationUnconfirmed: false, ...next };
+    syncStateRef.current = normalized;
+    setSyncState(normalized);
   }, []);
   // Signature of the config last installed natively (null =
   // unknown/none), and of the config native work was suspended
   // for, so suspension happens once per requested config.
   const installedSignatureRef = useRef(null);
   const suspendedForRef = useRef(null);
+  // Latest config/context/snapshot for stable callbacks and for
+  // async completions (WS86): a fetch rejecting after the user
+  // disabled rotation or changed target/constraints must act on
+  // the current config, never the one captured at fetch start.
+  const latestRef = useRef({ config, context: null, categorySnapshot, loaded });
+  const applyConfigRef = useRef(null);
 
   const persistLastGood = useCallback(() => {
     if (typeof saveCategoryLastGood === 'function') {
@@ -180,32 +190,63 @@ export function AutomationSyncProvider({ children }) {
     }
   }, []);
 
-  // WS80: cancel native periodic work so an obsolete config
+  const persistSuspended = useCallback(signature => {
+    if (typeof saveAutomationSuspended === 'function') {
+      saveAutomationSuspended(signature).catch(() => {});
+    }
+  }, []);
+
+  // WS80/WS84: cancel native periodic work so an obsolete config
   // cannot keep executing while the requested config's category
-  // snapshot is pending/failed. Saved prefs are untouched; the
-  // requested config installs on recovery.
+  // snapshot is pending/failed. Transactional: installed/
+  // suspended state only changes after cancellation is confirmed
+  // ({cancelled: true}). A rejection or {cancelled: false}
+  // preserves the installed signature, records an explicit
+  // unconfirmed state, and stays retry-eligible on foreground.
+  // Returns true only when suspension is confirmed.
   const suspendNative = useCallback(
     async (cfg, snapshotStatus) => {
       const signature = configSignature(cfg);
-      const alreadySuspended = suspendedForRef.current === signature;
+      if (suspendedForRef.current === signature) {
+        updateSyncState({
+          status: snapshotStatus === 'failed' ? 'failed' : 'pending',
+          nativeSuspended: true,
+          cancellationUnconfirmed: false,
+        });
+        return true;
+      }
+      let confirmed = false;
+      if (typeof cancelAutomation === 'function') {
+        try {
+          const result = await cancelAutomation();
+          confirmed = result?.cancelled === true;
+        } catch {
+          confirmed = false;
+        }
+      }
+      if (!confirmed) {
+        updateSyncState({
+          status: 'failed',
+          nativeSuspended: false,
+          cancellationUnconfirmed: true,
+        });
+        setMessage(
+          'Saved. Could not confirm the previous schedule paused, so it may still run the old settings. It will retry when the app returns to the foreground.',
+        );
+        return false;
+      }
       suspendedForRef.current = signature;
       installedSignatureRef.current = null;
       lastSyncedSignatureRef.current = '';
+      persistSuspended(signature);
       updateSyncState({
         status: snapshotStatus === 'failed' ? 'failed' : 'pending',
         nativeSuspended: true,
+        cancellationUnconfirmed: false,
       });
-      if (!alreadySuspended && typeof cancelAutomation === 'function') {
-        try {
-          await cancelAutomation();
-        } catch {
-          // State already records the suspension intent; the
-          // debounced effect retries cancellation while pending.
-          suspendedForRef.current = null;
-        }
-      }
+      return true;
     },
-    [updateSyncState],
+    [updateSyncState, persistSuspended],
   );
 
   // Reconcile a completed sync attempt with any pending/retry
@@ -220,13 +261,23 @@ export function AutomationSyncProvider({ children }) {
       if (!cfg.enabled) {
         installedSignatureRef.current = null;
         suspendedForRef.current = null;
-        updateSyncState({ status: 'disabled', nativeSuspended: false });
+        persistSuspended(null);
+        updateSyncState({
+          status: 'disabled',
+          nativeSuspended: false,
+          cancellationUnconfirmed: false,
+        });
         return;
       }
       if (result?.synced) {
         installedSignatureRef.current = configSignature(cfg);
         suspendedForRef.current = null;
-        updateSyncState({ status: 'synced', nativeSuspended: false });
+        persistSuspended(null);
+        updateSyncState({
+          status: 'synced',
+          nativeSuspended: false,
+          cancellationUnconfirmed: false,
+        });
         if (wasWaiting) {
           setMessage(
             result.validation?.warnings?.[0] ||
@@ -236,14 +287,22 @@ export function AutomationSyncProvider({ children }) {
       } else if (result?.reason === 'invalid') {
         installedSignatureRef.current = null;
         suspendedForRef.current = null;
-        updateSyncState({ status: 'failed', nativeSuspended: true });
+        updateSyncState({
+          status: 'failed',
+          nativeSuspended: true,
+          cancellationUnconfirmed: false,
+        });
         if (wasWaiting && result.validation?.errors?.[0]) {
           setMessage(result.validation.errors[0]);
         }
       } else {
+        // Native unavailable: nothing was installed or cancelled,
+        // so the installed signature is preserved (WS85).
         updateSyncState({
           status: 'unavailable',
           nativeSuspended: syncStateRef.current.nativeSuspended,
+          cancellationUnconfirmed:
+            syncStateRef.current.cancellationUnconfirmed,
         });
         if (wasWaiting) {
           setMessage(
@@ -252,7 +311,7 @@ export function AutomationSyncProvider({ children }) {
         }
       }
     },
-    [updateSyncState],
+    [updateSyncState, persistSuspended],
   );
 
   // Vault manifest drives file:// preference in snapshot URLs;
@@ -298,7 +357,15 @@ export function AutomationSyncProvider({ children }) {
       !(lastGoodCategoryItemsRef.current[key] || []).length
     ) {
       const signature = configSignature(config);
-      if (
+      if (syncStateRef.current.cancellationUnconfirmed) {
+        // WS84: no automatic cancel retry here; foreground or
+        // re-apply retries so unconfirmed stays explicit.
+        updateSyncState({
+          status: 'failed',
+          nativeSuspended: false,
+          cancellationUnconfirmed: true,
+        });
+      } else if (
         installedSignatureRef.current &&
         installedSignatureRef.current !== signature
       ) {
@@ -320,20 +387,48 @@ export function AutomationSyncProvider({ children }) {
         items: lastGoodCategoryItemsRef.current[key] || [],
         status: 'failed',
       });
-      // WS82: a pending promise reconciles to the failure/retry
-      // state; it never stays "will sync when…" after failure.
+      // WS86: act on the latest config, not the fetch-start one.
+      // Disabled during the fetch: no failure state/message for a
+      // rotation the user turned off. Target/constraint changed
+      // during the fetch: the installed config is now obsolete,
+      // so suspend it (transactionally) instead of reporting the
+      // previous list as preserved.
+      const latest = latestRef.current.config;
       if (
-        config.enabled &&
+        latest.enabled &&
+        latest.sourceType === 'category' &&
+        categoryKey(latest) === key &&
         !(lastGoodCategoryItemsRef.current[key] || []).length
       ) {
-        const suspended =
-          suspendedForRef.current === configSignature(config);
-        updateSyncState({ status: 'failed', nativeSuspended: suspended });
-        setMessage(
-          suspended
-            ? 'Saved. Could not load category wallpapers yet — the previous schedule stays paused and it will retry.'
-            : 'Could not load category wallpapers — keeping the previous rotation list. It will retry when the app returns to the foreground.',
-        );
+        const signature = configSignature(latest);
+        if (suspendedForRef.current === signature) {
+          updateSyncState({ status: 'failed', nativeSuspended: true });
+          setMessage(
+            'Saved. Could not load category wallpapers yet — the previous schedule stays paused and it will retry.',
+          );
+        } else if (syncStateRef.current.cancellationUnconfirmed) {
+          updateSyncState({
+            status: 'failed',
+            nativeSuspended: false,
+            cancellationUnconfirmed: true,
+          });
+        } else if (
+          installedSignatureRef.current &&
+          installedSignatureRef.current !== signature
+        ) {
+          suspendNative(latest, 'failed').then(confirmed => {
+            if (confirmed) {
+              setMessage(
+                'Saved. Could not load category wallpapers yet — the previous schedule stays paused and it will retry.',
+              );
+            }
+          });
+        } else {
+          updateSyncState({ status: 'failed', nativeSuspended: false });
+          setMessage(
+            'Could not load category wallpapers — keeping the previous rotation list. It will retry when the app returns to the foreground.',
+          );
+        }
       }
     };
     fetchDiscoverWallpapers({
@@ -422,9 +517,6 @@ export function AutomationSyncProvider({ children }) {
     [config, payload],
   );
 
-  // Latest config/context/snapshot for stable callbacks (vault
-  // resync) that may fire long after the render that created them.
-  const latestRef = useRef({ config, context, categorySnapshot, loaded });
   useEffect(() => {
     latestRef.current = { config, context, categorySnapshot, loaded };
   });
@@ -443,6 +535,39 @@ export function AutomationSyncProvider({ children }) {
       ).items,
     }),
     [context, categorySnapshot],
+  );
+
+  // A syncAutomation throw means native schedule/cancel was not
+  // confirmed (WS84/WS85): preserve the installed signature. For
+  // disable/invalid configs the cancellation itself is
+  // unconfirmed and retry-eligible on foreground; for a valid
+  // enabled config it is an explicit sync failure.
+  const handleSyncFailure = useCallback(
+    (cfg, payloadForValidation) => {
+      const check = validateAutomation(cfg, payloadForValidation);
+      if (!cfg.enabled || !check.valid) {
+        updateSyncState({
+          status: 'failed',
+          nativeSuspended: false,
+          cancellationUnconfirmed: true,
+        });
+        setMessage(
+          cfg.enabled
+            ? `${check.errors[0]} Could not confirm the previous schedule stopped — it will retry when the app returns to the foreground.`
+            : 'Auto-rotation is off in settings, but could not confirm the previous schedule stopped. It will retry when the app returns to the foreground.',
+        );
+      } else {
+        updateSyncState({
+          status: 'failed',
+          nativeSuspended:
+            suspendedForRef.current === configSignature(cfg),
+        });
+        setMessage(
+          'Could not sync auto-rotation yet — it will retry when the app returns to the foreground.',
+        );
+      }
+    },
+    [updateSyncState],
   );
 
   /**
@@ -490,6 +615,7 @@ export function AutomationSyncProvider({ children }) {
       // WS80: never leave a different installed config executing
       // while this one waits for its snapshot.
       if (
+        !syncStateRef.current.cancellationUnconfirmed &&
         installedSignatureRef.current &&
         installedSignatureRef.current !== configSignature(cfg)
       ) {
@@ -497,11 +623,20 @@ export function AutomationSyncProvider({ children }) {
       }
       return false;
     }
-    const result = await syncAutomation(cfg, syncContext);
-    lastSyncedSignatureRef.current = JSON.stringify(result.payload);
-    reconcileSyncResult(cfg, result);
-    return true;
-  }, [suspendNative, reconcileSyncResult]);
+    try {
+      const result = await syncAutomation(cfg, syncContext);
+      // WS85: dedupe signature only for a confirmed installation;
+      // an invalid/unavailable payload must never be promoted.
+      if (result.synced) {
+        lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+      }
+      reconcileSyncResult(cfg, result);
+      return result.synced;
+    } catch {
+      handleSyncFailure(cfg, nextPayload);
+      return false;
+    }
+  }, [suspendNative, reconcileSyncResult, handleSyncFailure]);
 
   useEffect(() => {
     let cancelled = false;
@@ -512,7 +647,8 @@ export function AutomationSyncProvider({ children }) {
         // config must never be saved over unseen saved data.
         // Mocks/older services without the result API fall back to
         // the plain load.
-        const [result, persistedLastGood] = await Promise.all([
+        const [result, persistedLastGood, persistedSuspended] =
+          await Promise.all([
           typeof loadAutomationResult === 'function'
             ? loadAutomationResult()
             : loadAutomation().then(loadedConfig => ({ config: loadedConfig, status: 'ready' })),
@@ -521,6 +657,9 @@ export function AutomationSyncProvider({ children }) {
           typeof loadCategoryLastGood === 'function'
             ? loadCategoryLastGood().catch(() => ({}))
             : Promise.resolve({}),
+          typeof loadAutomationSuspended === 'function'
+            ? loadAutomationSuspended().catch(() => null)
+            : Promise.resolve(null),
         ]);
         lastGoodCategoryItemsRef.current = {
           ...(persistedLastGood || {}),
@@ -538,6 +677,16 @@ export function AutomationSyncProvider({ children }) {
           return;
         }
         setConfig(result.config);
+        // Suspended state survives restart: native work was
+        // confirmed-cancelled for exactly this saved config.
+        if (
+          persistedSuspended &&
+          result.config.enabled &&
+          persistedSuspended === configSignature(result.config)
+        ) {
+          suspendedForRef.current = persistedSuspended;
+          updateSyncState({ status: 'pending', nativeSuspended: true });
+        }
         setLoaded(true);
         if (result.status === 'recovered') {
           setMessage(
@@ -563,26 +712,43 @@ export function AutomationSyncProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [updateSyncState]);
 
-  // A failed category fetch retries when the app returns to the
-  // foreground (offline start, then connectivity returns) instead
-  // of staying gated until a category switch or restart.
+  // A failed category fetch — or an unconfirmed cancellation
+  // (WS84) — retries when the app returns to the foreground
+  // instead of staying gated until a category switch or restart.
   useEffect(() => {
     if (
       categorySnapshot.status !== 'failed' &&
-      syncState.status !== 'failed'
+      syncState.status !== 'failed' &&
+      !syncState.cancellationUnconfirmed
     ) {
       return undefined;
     }
     const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') {
-        setCategoryFetchNonce(nonce => nonce + 1);
-        setSyncRetryNonce(nonce => nonce + 1);
+      if (state !== 'active') {
+        return;
+      }
+      setCategoryFetchNonce(nonce => nonce + 1);
+      setSyncRetryNonce(nonce => nonce + 1);
+      if (syncStateRef.current.cancellationUnconfirmed) {
+        const latest = latestRef.current.config;
+        if (latest.enabled) {
+          suspendNative(latest, 'failed');
+        } else if (applyConfigRef.current) {
+          // Disable whose cancellation was unconfirmed: re-apply
+          // the disabled config to retry the native cancel.
+          applyConfigRef.current(latest);
+        }
       }
     });
-    return () => subscription.remove();
-  }, [categorySnapshot.status, syncState.status]);
+    return () => subscription?.remove?.();
+  }, [
+    categorySnapshot.status,
+    syncState.status,
+    syncState.cancellationUnconfirmed,
+    suspendNative,
+  ]);
 
   const applyConfig = useCallback(
     async next => {
@@ -628,8 +794,9 @@ export function AutomationSyncProvider({ children }) {
         );
         const signature = configSignature(normalized);
         const sameConfigRefresh =
-          (config.enabled && configSignature(config) === signature) ||
-          installedSignatureRef.current === signature;
+          !syncStateRef.current.cancellationUnconfirmed &&
+          ((config.enabled && configSignature(config) === signature) ||
+            installedSignatureRef.current === signature);
         if (sameConfigRefresh && suspendedForRef.current !== signature) {
           updateSyncState({
             status: snapshot.status === 'failed' ? 'failed' : 'pending',
@@ -641,20 +808,35 @@ export function AutomationSyncProvider({ children }) {
               : 'Saved. Auto-rotation will sync when the category wallpapers load.',
           );
         } else {
-          await suspendNative(normalized, snapshot.status);
-          setMessage(
-            snapshot.status === 'failed'
-              ? 'Saved. Could not load category wallpapers yet — the previous schedule stays paused and it will retry.'
-              : 'Saved. Previous schedule paused — auto-rotation will sync when the category wallpapers load.',
+          const confirmed = await suspendNative(
+            normalized,
+            snapshot.status,
           );
+          if (confirmed) {
+            setMessage(
+              snapshot.status === 'failed'
+                ? 'Saved. Could not load category wallpapers yet — the previous schedule stays paused and it will retry.'
+                : 'Saved. Previous schedule paused — auto-rotation will sync when the category wallpapers load.',
+            );
+          }
+          // Unconfirmed: suspendNative already set the explicit
+          // unconfirmed message/state (WS84).
         }
         if (snapshot.status === 'failed') {
           setCategoryFetchNonce(nonce => nonce + 1);
         }
         return;
       }
-      const result = await syncAutomation(normalized, nextContext);
-      lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+      let result;
+      try {
+        result = await syncAutomation(normalized, nextContext);
+      } catch {
+        handleSyncFailure(normalized, nextPayload);
+        return;
+      }
+      if (result.synced) {
+        lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+      }
       reconcileSyncResult(normalized, result);
       if (!normalized.enabled) {
         setMessage('Auto-rotation is off.');
@@ -680,8 +862,12 @@ export function AutomationSyncProvider({ children }) {
       suspendNative,
       updateSyncState,
       reconcileSyncResult,
+      handleSyncFailure,
     ],
   );
+  useEffect(() => {
+    applyConfigRef.current = applyConfig;
+  }, [applyConfig]);
 
   // Keep the native offline snapshot fresh when
   // favourites/collections/vault/category items change while
@@ -709,6 +895,7 @@ export function AutomationSyncProvider({ children }) {
       // (WS72), and never leave a different installed config
       // executing (WS80). Same-config refresh preserves native.
       if (
+        !syncStateRef.current.cancellationUnconfirmed &&
         installedSignatureRef.current &&
         installedSignatureRef.current !== configSignature(config)
       ) {
@@ -717,10 +904,13 @@ export function AutomationSyncProvider({ children }) {
       return undefined;
     }
     const signature = JSON.stringify(nextPayload);
-    if (signature === lastSyncedSignatureRef.current) {
-      // Already installed exactly this payload (e.g. same-config
-      // refresh recovered with identical items): reconcile any
-      // pending/retry message instead of leaving it stale.
+    if (
+      signature === lastSyncedSignatureRef.current &&
+      installedSignatureRef.current === configSignature(config)
+    ) {
+      // Confirmed-installed exactly this payload (WS85: dedupe
+      // never promotes an invalid/unconfirmed payload): reconcile
+      // any pending/retry message instead of leaving it stale.
       if (['pending', 'failed'].includes(syncStateRef.current.status)) {
         reconcileSyncResult(config, {
           synced: true,
@@ -735,20 +925,15 @@ export function AutomationSyncProvider({ children }) {
       }
       syncAutomation(config, context)
         .then(result => {
-          lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+          if (result.synced) {
+            lastSyncedSignatureRef.current = JSON.stringify(result.payload);
+          }
           reconcileSyncResult(config, result);
         })
         .catch(() => {
-          // WS82: automatic failure reconciles the message and
-          // arms the foreground retry instead of a stale promise.
-          updateSyncState({
-            status: 'failed',
-            nativeSuspended:
-              suspendedForRef.current === configSignature(config),
-          });
-          setMessage(
-            'Could not sync auto-rotation yet — it will retry when the app returns to the foreground.',
-          );
+          // WS82/WS84: automatic failure reconciles the message
+          // and arms the foreground retry.
+          handleSyncFailure(config, nextPayload);
         });
     }, 600);
     return () => clearTimeout(timer);
@@ -762,6 +947,7 @@ export function AutomationSyncProvider({ children }) {
     suspendNative,
     updateSyncState,
     reconcileSyncResult,
+    handleSyncFailure,
   ]);
 
   const handleRotateNow = useCallback(async () => {

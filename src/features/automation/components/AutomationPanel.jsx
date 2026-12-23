@@ -26,6 +26,7 @@ import {
   useAutomationSync,
 } from '../AutomationSyncProvider';
 import { GlassCard, AppText, AppButton, Divider } from '../../../components';
+import { formatAutomationStatus } from '../automationStatus';
 
 const TARGET_OPTIONS = [
   { key: 'home', label: 'Home' },
@@ -114,7 +115,6 @@ function AutomationPanelControls() {
     config,
     loaded,
     loadError,
-    categorySnapshotStatus,
     syncState,
     message,
     status,
@@ -358,16 +358,20 @@ function AutomationPanelControls() {
             'Loading auto-rotation settings…'}
         </AppText>
       )}
-      {loaded &&
-        config.enabled &&
-        config.sourceType === 'category' &&
-        categorySnapshotStatus === 'failed' && (
-          <AppText variant="caption" color="danger" style={{ marginTop: theme.spacing.sm }}>
-            {syncState?.nativeSuspended
-              ? 'Could not load category wallpapers — the previous schedule stays paused so it cannot run the old settings. It will retry when the app returns to the foreground.'
-              : 'Could not load category wallpapers — keeping the previous rotation list. It will retry when the app returns to the foreground.'}
-          </AppText>
-        )}
+      {loaded && (
+        <AppText
+          variant="caption"
+          color={
+            syncState?.status === 'failed' ||
+            syncState?.cancellationUnconfirmed
+              ? 'danger'
+              : 'textSecondary'
+          }
+          style={{ marginTop: theme.spacing.sm }}
+        >
+          {formatAutomationStatus({ config, syncState, loaded, loadError })}
+        </AppText>
+      )}
       {Boolean(message) && (
         <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
           {message}

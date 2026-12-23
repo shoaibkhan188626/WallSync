@@ -30,6 +30,7 @@ import {
   usePaginatedFeed,
 } from '../../../hooks/usePaginatedFeed';
 import { AutomationSyncContext } from '../../automation/AutomationSyncContext';
+import { formatAutomationStatus } from '../../automation/automationStatus';
 import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import { storage } from '../../../services/storage';
 import {
@@ -525,21 +526,13 @@ export function DiscoverScreen({ navigation }) {
             >
               <RefreshCw size={14} color={theme.colors.primary} />
               <AppText variant="caption" style={{ marginLeft: 8, flex: 1 }}>
-                {automationSync?.loadError
-                  ? 'Auto-rotation settings could not be loaded — saved settings are unchanged'
-                  : !automationSync?.loaded
-                  ? 'Loading auto-rotation settings…'
-                  : automation?.enabled
-                  ? `Auto-rotation on — every ${automation.intervalHours}h from ${
-                      automation.sourceType === 'category'
-                        ? `${automation.category} category`
-                        : automation.sourceType
-                    }${
-                      automation.provider && automation.provider !== 'all'
-                        ? ` · ${automation.provider}`
-                        : ''
-                    } (${automation.target})`
-                  : 'Auto-rotation off — schedule wallpaper changes in Settings'}
+                {formatAutomationStatus({
+                  config: automation,
+                  syncState: automationSync?.syncState,
+                  loaded: automationSync?.loaded,
+                  loadError: automationSync?.loadError,
+                  prefix: true,
+                })}
               </AppText>
               <ChevronRight size={15} color={theme.colors.textSecondary} />
             </Pressable>

@@ -13,6 +13,7 @@ import {
 import { useTheme } from '../../../hooks/useTheme';
 import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { AutomationSyncContext } from '../../automation/AutomationSyncContext';
+import { formatAutomationStatus } from '../../automation/automationStatus';
 import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import { AutomationPanel } from '../../automation/components/AutomationPanel';
 import { HistoryPanel } from '../../history/components/HistoryPanel';
@@ -126,17 +127,12 @@ export function SettingsScreen({ navigation }) {
     });
   });
 
-  const automationSummary = automationSync?.loadError
-    ? 'Could not load auto-rotation settings — saved settings are unchanged'
-    : automation
-    ? automation.enabled
-      ? `On — every ${automation.intervalHours}h from ${
-          automation.sourceType === 'category'
-            ? `${automation.category} category`
-            : automation.sourceType
-        } (${automation.target})`
-      : 'Off — schedule wallpaper changes from favourites, a collection, or a live category'
-    : 'Scheduled wallpaper changes from favourites, a collection, or a live category';
+  const automationSummary = formatAutomationStatus({
+    config: automation,
+    syncState: automationSync?.syncState,
+    loaded: automationSync?.loaded,
+    loadError: automationSync?.loadError,
+  });
 
   const vaultSummary =
     vaultStatus?.busy && vaultStatus.progress
@@ -211,6 +207,18 @@ export function SettingsScreen({ navigation }) {
       >
         <VaultPanel onStatusChange={setVaultStatus} />
       </CollapsibleSection>
+      {/* Live region outside the collapsible/header so TalkBack
+          announces vault finish/failure even while collapsed
+          (the panel's own region is accessibility-hidden then). */}
+      <View
+        accessibilityLiveRegion="polite"
+        style={styles.vaultLiveRegion}
+        pointerEvents="none"
+      >
+        <AppText variant="caption">
+          {vaultStatus && !vaultStatus.busy ? vaultStatus.message || '' : ''}
+        </AppText>
+      </View>
 
       <Divider spacing="xl" />
 
@@ -272,6 +280,13 @@ export function SettingsScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
+  vaultLiveRegion: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    overflow: 'hidden',
+    opacity: 0,
+  },
   themeRow: {
     flexDirection: 'row',
     gap: 10,
