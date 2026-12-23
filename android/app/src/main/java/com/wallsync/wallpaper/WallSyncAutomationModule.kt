@@ -14,6 +14,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import org.json.JSONObject
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -135,39 +136,15 @@ class WallSyncAutomationModule(
     }
   }
 
-  /**
-   * Settle [promise] exactly once, only after [operation] reaches
-   * a terminal state: SUCCESS resolves, FAILURE (or a listener
-   * error) rejects so JS keeps the cancellation/install
-   * unconfirmed and retry-eligible (WS88).
-   */
   private fun settleWithOperation(
     operation: Operation,
     promise: Promise,
     failureMessage: String
   ) {
-    val settled = AtomicBoolean(false)
-    operation.result.addListener(
-      {
-        if (!settled.compareAndSet(false, true)) return@addListener
-        try {
-          when (operation.result.get()) {
-            Operation.State.SUCCESS -> promise.resolve(true)
-            else -> promise.reject(
-              "AUTOMATION_FAILED",
-              failureMessage
-            )
-          }
-        } catch (e: Throwable) {
-          // ExecutionException wraps the WorkManager failure.
-          val cause = e.cause ?: e
-          promise.reject(
-            "AUTOMATION_FAILED",
-            cause.message ?: failureMessage,
-            cause
-          )
-        }
-      },
+    WorkManagerOperationPromise.settle(
+      operation,
+      promise,
+      failureMessage,
       ContextCompat.getMainExecutor(reactApplicationContext)
     )
   }
@@ -175,5 +152,59 @@ class WallSyncAutomationModule(
   private companion object {
     const val TAG = RotationRequests.TAG
     const val UNIQUE_PERIODIC = "wallsync_rotation_periodic"
+  }
+}
+
+/**
+ * Isolated WorkManager -> React Native promise settlement (WS88).
+ *
+ * The promise settles exactly once, and only after [Operation]
+ * reaches a terminal state: SUCCESS resolves, FAILURE (or a
+ * listener error) rejects so JS keeps the cancellation/install
+ * unconfirmed and retry-eligible. The outcome is computed before
+ * the single resolve/reject attempt, so a throwing settlement
+ * can never fall through into a second, opposite settlement.
+ */
+internal object WorkManagerOperationPromise {
+
+  fun settle(
+    operation: Operation,
+    promise: Promise,
+    failureMessage: String,
+    executor: Executor
+  ) {
+    val settled = AtomicBoolean(false)
+    operation.result.addListener(
+      {
+        if (!settled.compareAndSet(false, true)) return@addListener
+        val failure: Throwable? = try {
+          when (operation.result.get()) {
+            // State.SUCCESS is a nested class, not an enum
+            // constant, so this branch needs an `is` type check
+            // to compile.
+            is Operation.State.SUCCESS -> null
+            else -> RuntimeException(failureMessage)
+          }
+        } catch (e: Throwable) {
+          // ExecutionException wraps the WorkManager failure.
+          e.cause ?: e
+        }
+        try {
+          if (failure == null) {
+            promise.resolve(true)
+          } else {
+            promise.reject(
+              "AUTOMATION_FAILED",
+              failure.message ?: failureMessage,
+              failure
+            )
+          }
+        } catch (ignored: Throwable) {
+          // The one settlement attempt already happened; never
+          // retry with the opposite outcome.
+        }
+      },
+      executor
+    )
   }
 }

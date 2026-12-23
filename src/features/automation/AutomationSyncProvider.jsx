@@ -236,11 +236,12 @@ export function AutomationSyncProvider({ children }) {
 
   // syncAutomation wrapper (WS90): a disabled/invalid config makes
   // the service cancel native work, so persist the pending marker
-  // before the attempt. A returned disabled/invalid result means
-  // cancellation was confirmed (WS88: native promise settles only
-  // at WorkManager terminal state) and clears it; a throw or
-  // native-unavailable leaves it for hydration/foreground retry.
-  // A successful install also clears any older marker.
+  // before the attempt. The marker is NOT cleared here (WS93):
+  // reconcileSyncResult inspects the result first and clears only
+  // on a confirmed install/cancellation. A native-unavailable
+  // disabled/invalid result confirmed nothing — native was never
+  // touched — so the marker and the unconfirmed state must
+  // survive for hydration/foreground retry.
   const syncWithCancellationMarker = useCallback(
     async (cfg, syncContext, payloadForValidation) => {
       const check = validateAutomation(cfg, payloadForValidation);
@@ -250,13 +251,9 @@ export function AutomationSyncProvider({ children }) {
           enabled: cfg.enabled,
         });
       }
-      const result = await syncAutomation(cfg, syncContext);
-      if (result.synced || result.reason === 'disabled' || result.reason === 'invalid') {
-        clearPendingCancellation();
-      }
-      return result;
+      return syncAutomation(cfg, syncContext);
     },
-    [persistPendingCancellation, clearPendingCancellation],
+    [persistPendingCancellation],
   );
 
   // WS80/WS84: cancel native periodic work so an obsolete config
@@ -332,6 +329,40 @@ export function AutomationSyncProvider({ children }) {
       const wasWaiting = ['pending', 'failed'].includes(
         syncStateRef.current.status,
       );
+      if (result?.reason === 'native-unavailable') {
+        // WS93: reconcile the result BEFORE clearing anything.
+        // Native-unavailable means the schedule/cancel never
+        // reached WorkManager, so a disabled/invalid config has
+        // NOT stopped the previous schedule: keep the pending
+        // marker, keep the installed signature, and report
+        // unconfirmed — never "off". Only a valid enabled config
+        // with no cancellation owed is plain unavailable.
+        const cancellationOwed =
+          !cfg.enabled ||
+          (result.validation && !result.validation.valid) ||
+          pendingCancellationRef.current != null;
+        updateSyncState({
+          status: cancellationOwed ? 'failed' : 'unavailable',
+          nativeSuspended: cancellationOwed
+            ? false
+            : syncStateRef.current.nativeSuspended,
+          cancellationUnconfirmed:
+            cancellationOwed ||
+            syncStateRef.current.cancellationUnconfirmed,
+        });
+        if (cancellationOwed) {
+          setMessage(
+            cfg.enabled
+              ? 'Saved. Could not confirm the previous schedule paused, so it may still run the old settings. It will retry when the app returns to the foreground.'
+              : 'Auto-rotation is off in settings, but could not confirm the previous schedule stopped. It will retry when the app returns to the foreground.',
+          );
+        } else if (wasWaiting) {
+          setMessage(
+            'Saved. Native scheduler unavailable — rebuild the Android app.',
+          );
+        }
+        return;
+      }
       if (!cfg.enabled) {
         // WS89: confirmed cancellation invalidates BOTH signatures
         // — installed and last-synced payload — so restoring the
@@ -644,6 +675,21 @@ export function AutomationSyncProvider({ children }) {
             ? `${check.errors[0]} Could not confirm the previous schedule stopped — it will retry when the app returns to the foreground.`
             : 'Auto-rotation is off in settings, but could not confirm the previous schedule stopped. It will retry when the app returns to the foreground.',
         );
+      } else if (pendingCancellationRef.current) {
+        // WS94: an incompatible config was persisted with a
+        // cancellation obligation and the install then failed —
+        // the previous schedule may still be executing the old
+        // config, so this is unconfirmed, not a plain sync
+        // failure. Foreground/hydration retries the install (or
+        // the suspension) and clears the marker only on confirm.
+        updateSyncState({
+          status: 'failed',
+          nativeSuspended: false,
+          cancellationUnconfirmed: true,
+        });
+        setMessage(
+          'Saved. Could not confirm the previous schedule paused, so it may still run the old settings. It will retry when the app returns to the foreground.',
+        );
       } else {
         updateSyncState({
           status: 'failed',
@@ -920,6 +966,29 @@ export function AutomationSyncProvider({ children }) {
         ...nextContext,
         apiBaseUrl: API_BASE_URL,
       });
+      // WS94: persist the cancellation obligation BEFORE the
+      // incompatible config is persisted (saveAutomation below, or
+      // syncAutomation's internal save). Persisting the config
+      // first left an interruption window: process death after
+      // the save but before suspendNative's marker meant restart
+      // saw the new saved config, no marker, and an unknown
+      // installed state it treated as that config — while native
+      // kept executing the previous one. Marker-first closes it:
+      // hydration restores the obligation and retries the
+      // suspension/install, clearing only on confirmation. A
+      // same-config refresh owes no cancellation and writes no
+      // marker; an already-unconfirmed cancellation is refreshed
+      // to the newest requested config.
+      const requestedSignature = configSignature(normalized);
+      const incompatible =
+        requestedSignature !== configSignature(config) &&
+        installedSignatureRef.current !== requestedSignature;
+      if (incompatible || syncStateRef.current.cancellationUnconfirmed) {
+        await persistPendingCancellation({
+          signature: requestedSignature,
+          enabled: normalized.enabled,
+        });
+      }
       if (
         !canPushPayload(
           normalized,
@@ -994,7 +1063,20 @@ export function AutomationSyncProvider({ children }) {
         lastSyncedSignatureRef.current = JSON.stringify(result.payload);
       }
       reconcileSyncResult(normalized, result);
-      if (!normalized.enabled) {
+      if (result.reason === 'native-unavailable' && !normalized.enabled) {
+        // WS93: never report "off" when the cancel never reached
+        // native; reconcile already set the unconfirmed state.
+        setMessage(
+          'Auto-rotation is off in settings, but could not confirm the previous schedule stopped. It will retry when the app returns to the foreground.',
+        );
+      } else if (
+        result.reason === 'native-unavailable' &&
+        !result.validation.valid
+      ) {
+        setMessage(
+          `${result.validation.errors[0]} Could not confirm the previous schedule stopped — it will retry when the app returns to the foreground.`,
+        );
+      } else if (!normalized.enabled) {
         setMessage('Auto-rotation is off.');
       } else if (!result.validation.valid) {
         setMessage(result.validation.errors[0]);
@@ -1020,6 +1102,7 @@ export function AutomationSyncProvider({ children }) {
       reconcileSyncResult,
       handleSyncFailure,
       syncWithCancellationMarker,
+      persistPendingCancellation,
     ],
   );
   useEffect(() => {

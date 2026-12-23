@@ -1310,4 +1310,156 @@ describe('WS62 automation sync survives panel collapse', () => {
     expect(localFailed).toMatch(/Could not sync yet/);
     expect(localFailed).not.toMatch(/previous rotation list/);
   });
+
+  // --- WS93: native-unavailable disable/invalid confirms nothing ---
+  const nativeUnavailable = (config, validation) => ({
+    config,
+    payload: {},
+    validation:
+      validation || { valid: true, errors: [], warnings: [] },
+    synced: false,
+    reason: 'native-unavailable',
+  });
+
+  test('WS93 native-unavailable disable keeps marker, never shows off; remount retry survives, confirmed retry clears', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).not.toBeNull();
+    const disabled = { ...mockConfig, enabled: false };
+    syncAutomation.mockResolvedValueOnce(nativeUnavailable(disabled));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(disabled);
+    });
+    // Nothing reached native: schedule still installed, marker
+    // kept, explicit unconfirmed — not "off".
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(mockPendingCancellation.marker).toEqual({
+      signature: expect.any(String),
+      enabled: false,
+    });
+    expect(syncApi.syncState).toEqual({
+      status: 'failed',
+      nativeSuspended: false,
+      cancellationUnconfirmed: true,
+    });
+    expect(syncApi.message).toMatch(
+      /could not confirm the previous schedule stopped/,
+    );
+    expect(syncApi.message).not.toBe('Auto-rotation is off.');
+    await ReactTestRenderer.act(async () => renderer.unmount());
+
+    // Remount retry still native-unavailable: marker survives the
+    // hydration retry instead of being cleared into "off".
+    loadAutomationResult.mockResolvedValueOnce({
+      config: disabled,
+      status: 'ready',
+      error: null,
+    });
+    syncAutomation.mockResolvedValueOnce(nativeUnavailable(disabled));
+    const renderer2 = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(mockPendingCancellation.marker).not.toBeNull();
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(syncApi.syncState.status).not.toBe('disabled');
+
+    // Native back: foreground retry confirms the cancellation,
+    // only then does the marker clear and state become off.
+    await fg.foreground();
+    await advance(700);
+    expect(mockScheduler.installed).toBeNull();
+    expect(mockPendingCancellation.marker).toBeNull();
+    expect(syncApi.syncState).toEqual({
+      status: 'disabled',
+      nativeSuspended: false,
+      cancellationUnconfirmed: false,
+    });
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer2.unmount());
+  });
+
+  test('WS93 native-unavailable invalid config keeps marker and unconfirmed state', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).not.toBeNull();
+    const invalid = {
+      ...mockConfig,
+      sourceType: 'collection',
+      collectionId: 'missing',
+    };
+    syncAutomation.mockResolvedValueOnce(
+      nativeUnavailable(invalid, {
+        valid: false,
+        errors: ['That collection has no wallpapers yet.'],
+        warnings: [],
+      }),
+    );
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig(invalid);
+    });
+    expect(mockScheduler.installed).not.toBeNull();
+    expect(mockPendingCancellation.marker).toEqual({
+      signature: expect.any(String),
+      enabled: true,
+    });
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(true);
+    expect(syncApi.syncState.nativeSuspended).toBe(false);
+    expect(syncApi.message).toMatch(
+      /Could not confirm the previous schedule stopped/,
+    );
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  // --- WS94: obligation persisted before incompatible config ---
+  test('WS94 termination after incompatible config persisted, before cancel: marker-first, restart re-suspends', async () => {
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    saveAutomation.mockClear();
+    saveAutomationPendingCancellation.mockClear();
+    deferredFetch();
+    // Cancel never settles: process death after the config was
+    // persisted, before cancellation could confirm. Every cancel
+    // attempt hangs (applyConfig's and the debounced effect's),
+    // as none can complete in a dead process.
+    cancelAutomation.mockImplementation(() => new Promise(() => {}));
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig(categoryConfig());
+    });
+    await advance(50);
+    // Config persisted, obligation persisted BEFORE it, old
+    // schedule still installed at "death".
+    expect(saveAutomation).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceType: 'category' }),
+    );
+    expect(mockPendingCancellation.marker).toEqual({
+      signature: expect.any(String),
+      enabled: true,
+    });
+    const markerOrder =
+      saveAutomationPendingCancellation.mock.invocationCallOrder[0];
+    const saveOrder = saveAutomation.mock.invocationCallOrder[0];
+    expect(markerOrder).toBeLessThan(saveOrder);
+    expect(mockScheduler.installed.config.sourceType).toBe('favourites');
+    await ReactTestRenderer.act(async () => renderer.unmount());
+    cancelAutomation.mockImplementation(async () => {
+      mockScheduler.installed = null;
+      mockScheduler.cancels += 1;
+      return { cancelled: true };
+    });
+
+    // Restart with the persisted category config + marker: the
+    // obligation is restored and the old schedule is suspended,
+    // marker cleared only on that confirmation.
+    loadCategory();
+    fetchDiscoverWallpapers.mockRejectedValueOnce(new Error('offline'));
+    const renderer2 = await renderTree(['a'], false);
+    await advance(700);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.syncState.nativeSuspended).toBe(true);
+    expect(syncApi.syncState.cancellationUnconfirmed).toBe(false);
+    expect(mockPendingCancellation.marker).toBeNull();
+    await ReactTestRenderer.act(async () => renderer2.unmount());
+  });
 });
