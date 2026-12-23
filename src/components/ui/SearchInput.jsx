@@ -27,15 +27,12 @@ export function SearchInput({
     }
   };
 
-  const containerBg = isDark ? (isFocused ? '#2C2C2C' : '#1E1E1E') : '#FFFFFF';
+  const containerBg =
+    isDark && isFocused ? theme.colors.surfaceElevated : theme.colors.surface;
 
   const iconWellBg = isFocused
-    ? isDark
-      ? 'rgba(183, 200, 255, 0.16)'
-      : 'rgba(82, 108, 168, 0.12)'
-    : isDark
-    ? 'rgba(255, 255, 255, 0.06)'
-    : '#ECEFF4';
+    ? theme.colors.primarySoft
+    : theme.colors.surfaceElevated;
 
   const containerStyle = [
     styles.container,
@@ -96,13 +93,13 @@ export function SearchInput({
       {Boolean(value) && editable && !onPress && (
         <Pressable
           onPress={handleClear}
-          hitSlop={8}
+          hitSlop={11}
           accessibilityRole="button"
           accessibilityLabel="Clear search"
           style={[
             styles.clearButton,
             {
-              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : '#ECEFF4',
+              backgroundColor: theme.colors.surfaceElevated,
               borderRadius: theme.radius.full,
             },
           ]}
@@ -131,7 +128,7 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    height: 50,
+    minHeight: 50,
     borderWidth: 1,
     paddingLeft: 8,
     paddingRight: 10,

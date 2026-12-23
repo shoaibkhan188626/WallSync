@@ -43,11 +43,11 @@ export function StatusToast({
           ) : statusTone === 'success' ? (
             <Check size={17} color={theme.colors.success} />
           ) : (
-            <ActivityIndicator size="small" color="#F4F5F8" />
+            <ActivityIndicator size="small" color={theme.colors.overlayText} />
           )}
           <AppText
             variant="caption"
-            color="#F4F5F8"
+            color={theme.colors.overlayText}
             weight="semibold"
             style={{ marginLeft: 8, flex: 1 }}
           >
@@ -63,8 +63,8 @@ export function StatusToast({
             { bottom: insets.bottom + 372, opacity: hudOpacity },
           ]}
         >
-          <ZoomIn size={16} color="#F4F5F8" />
-          <AppText variant="caption" color="#F4F5F8" style={{ marginLeft: 8, flex: 1 }}>
+          <ZoomIn size={16} color={theme.colors.overlayText} />
+          <AppText variant="caption" color={theme.colors.overlayText} style={{ marginLeft: 8, flex: 1 }}>
             Pinch to zoom · Double-tap to favourite · Swipe for next
           </AppText>
           <Pressable
@@ -73,8 +73,8 @@ export function StatusToast({
             accessibilityLabel="Reset zoom"
             style={styles.hintButton}
           >
-            <RotateCcw size={14} color="#F4F5F8" />
-            <AppText variant="label" color="#F4F5F8" style={{ marginLeft: 4 }}>
+            <RotateCcw size={14} color={theme.colors.overlayText} />
+            <AppText variant="label" color={theme.colors.overlayText} style={{ marginLeft: 4 }}>
               Reset
             </AppText>
           </Pressable>
@@ -84,7 +84,7 @@ export function StatusToast({
             accessibilityLabel="Dismiss zoom hint"
             style={styles.hintButton}
           >
-            <AppText variant="label" color="#F4F5F8">
+            <AppText variant="label" color={theme.colors.overlayText}>
               Got it
             </AppText>
           </Pressable>

@@ -1,11 +1,12 @@
 import React, {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { View, Alert, StyleSheet } from 'react-native';
+import { View, Alert, StyleSheet, AccessibilityInfo } from 'react-native';
 import { CloudDownload, HardDrive, Trash2 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useFavorites } from '../../../hooks/useFavorites';
@@ -18,24 +19,23 @@ import {
   clearVault,
 } from '../../../services/vaultService';
 import { formatBytes, vaultStats } from '../../../utils/vault';
-import {
-  loadAutomation,
-  syncAutomation,
-} from '../../../services/automationService';
+import { AutomationSyncContext } from '../../automation/AutomationSyncContext';
 
 // Offline favourites vault (Phase C): downloads favourite originals
 // into app-private storage so rotation works with no network. After a
-// sync/clear the automation payload is re-pushed so snapshot URLs
-// switch between vault file:// paths and remote URLs immediately.
-export function VaultPanel() {
+// sync/clear the provider (single owner of the native automation
+// payload, WS71) is notified via syncNow so snapshot URLs switch
+// between vault file:// paths and remote URLs — this panel never
+// writes the automation payload itself, so it cannot overwrite the
+// provider's category candidates with a payload that omits them.
+export function VaultPanel({ onStatusChange } = {}) {
   const { theme } = useTheme();
   const {
     favoriteIds,
-    collections,
-    savedWallpapersMap,
     getSavedWallpaperById,
     isReady,
   } = useFavorites();
+  const automationSync = useContext(AutomationSyncContext);
   const [manifest, setManifest] = useState({});
   // Load state is explicit: an unreadable vault (transient
   // storage failure) is 'unavailable' with a retry, never an
@@ -46,10 +46,26 @@ export function VaultPanel() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [message, setMessage] = useState('');
+  // Single announcement path for vault finish/failure: exactly
+  // one AccessibilityInfo announcement per completion. (Two
+  // polite live regions — this panel's plus a hidden opacity-0
+  // one in Settings — could double-announce while expanded and
+  // stay silent while collapsed, since the hidden region's text
+  // never changed in the accessibility tree reliably.)
+  const announceResult = useCallback(text => {
+    setMessage(text);
+    AccessibilityInfo.announceForAccessibility(text);
+  }, []);
   // WS47: unresolved clear leftovers (incl. companion files with
   // no manifest entry), journaled by the service so the retry
   // button survives manifest-empty and app restarts.
   const [cleanupPending, setCleanupPending] = useState([]);
+  // WS68: report busy/progress/result upward so the collapsed
+  // Settings section summary keeps showing download feedback
+  // while this panel is hidden (it stays mounted, see Settings).
+  useEffect(() => {
+    onStatusChange?.({ busy, progress, message });
+  }, [busy, progress, message, onStatusChange]);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -99,22 +115,20 @@ export function VaultPanel() {
   const vaultUnavailable = loadStatus === 'unavailable';
   const vaultLoading = loadStatus === 'loading';
 
-  const resyncAutomation = useCallback(
+  // Notify the provider only; it rebuilds and pushes the payload
+  // with its full context (favourites, collections, vault manifest
+  // and live-category candidates). Standalone (no provider) there
+  // is deliberately no fallback write.
+  const notifyAutomationSync = useCallback(
     async nextManifest => {
       try {
-        const config = await loadAutomation();
-        if (!config.enabled) return;
-        await syncAutomation(config, {
-          favoriteWallpapers,
-          collections,
-          savedWallpapersMap,
-          vaultManifest: nextManifest,
-        });
+        await automationSync?.syncNow?.(nextManifest);
       } catch {
-        // AutomationPanel re-syncs on its next context change anyway.
+        // Provider debounced sync still runs on the manifest
+        // subscription change.
       }
     },
-    [favoriteWallpapers, collections, savedWallpapersMap],
+    [automationSync],
   );
 
   const handleSync = async () => {
@@ -128,7 +142,7 @@ export function VaultPanel() {
       setManifest(result.manifest);
       setLoadStatus('ready');
       setLoadError('');
-      await resyncAutomation(result.manifest);
+      await notifyAutomationSync(result.manifest);
       // Complete failure is not progress: a sync where every
       // download failed (or prunes failed) must not read as
       // "Already up to date".
@@ -148,13 +162,13 @@ export function VaultPanel() {
           `${result.pruneFailed} stale could not be removed — tap update to retry`,
         );
       }
-      setMessage(`${parts.join(' · ')}.`);
+      announceResult(`${parts.join(' · ')}.`);
     } catch (error) {
       if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
         setLoadStatus('unavailable');
         setLoadError(error.message);
       }
-      setMessage(error?.message || 'Vault sync failed.');
+      announceResult(error?.message || 'Vault sync failed.');
     } finally {
       setBusy(false);
       setProgress(null);
@@ -178,8 +192,8 @@ export function VaultPanel() {
               setCleanupPending([]);
               setLoadStatus('ready');
               setLoadError('');
-              await resyncAutomation(cleared);
-              setMessage('Vault cleared. Rotation will use remote URLs again.');
+              await notifyAutomationSync(cleared);
+              announceResult('Vault cleared. Rotation will use remote URLs again.');
             } catch (error) {
               if (error?.code === 'VAULT_STORAGE_UNAVAILABLE') {
                 setLoadStatus('unavailable');
@@ -195,9 +209,9 @@ export function VaultPanel() {
                 // manifest (stats + Clear button stay accurate) and
                 // Clear retries just the rest.
                 setManifest(error.manifest);
-                await resyncAutomation(error.manifest);
+                await notifyAutomationSync(error.manifest);
               }
-              setMessage(error?.message || 'Could not clear the vault.');
+              announceResult(error?.message || 'Could not clear the vault.');
             } finally {
               setBusy(false);
             }

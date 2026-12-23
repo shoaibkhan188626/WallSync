@@ -16,11 +16,11 @@ export function AppButton({
   style,
   ...rest
 }) {
-  const { theme, isDark } = useTheme();
+  const { theme } = useTheme();
 
   const isPrimary = variant === 'primary';
-  const primaryBg = theme.colors.primary || (isDark ? '#B7C8FF' : '#526CA8');
-  const primaryTextColor = isDark ? '#090B10' : '#FFFFFF';
+  const primaryBg = theme.colors.primary;
+  const primaryTextColor = theme.colors.onPrimary;
 
   const variantContainer = {
     primary: {
@@ -42,12 +42,12 @@ export function AppButton({
     sm: {
       paddingVertical: theme.spacing.xs,
       paddingHorizontal: theme.spacing.md,
-      minHeight: 38,
+      minHeight: 48,
     },
     md: {
       paddingVertical: theme.spacing.sm,
       paddingHorizontal: theme.spacing.lg,
-      minHeight: 46,
+      minHeight: 48,
     },
     lg: {
       paddingVertical: theme.spacing.md,

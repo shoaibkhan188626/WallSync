@@ -3,6 +3,7 @@ import { View, Pressable, Animated, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Compass, Search, Heart, Settings } from 'lucide-react-native';
 import { useTheme } from '../../hooks/useTheme';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { AppText } from '../ui/AppText';
 
 const TAB_ICONS = {
@@ -22,21 +23,31 @@ function AnimatedTabItem({
   theme,
   activePillBg,
   activePillBorder,
+  reducedMotion = false,
 }) {
   const IconComponent = TAB_ICONS[route.name] || Compass;
   const focusAnim = useRef(new Animated.Value(isFocused ? 1 : 0)).current;
   const pressAnim = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
+    if (reducedMotion) {
+      focusAnim.setValue(isFocused ? 1 : 0);
+      return;
+    }
     Animated.spring(focusAnim, {
       toValue: isFocused ? 1 : 0,
       friction: 6,
       tension: 140,
       useNativeDriver: true,
     }).start();
-  }, [isFocused, focusAnim]);
+  }, [isFocused, focusAnim, reducedMotion]);
 
   const handlePressIn = () => {
+    if (reducedMotion) {
+      // No press scale at all under reduced motion.
+      pressAnim.setValue(1);
+      return;
+    }
     Animated.spring(pressAnim, {
       toValue: 0.9,
       friction: 7,
@@ -46,6 +57,10 @@ function AnimatedTabItem({
   };
 
   const handlePressOut = () => {
+    if (reducedMotion) {
+      pressAnim.setValue(1);
+      return;
+    }
     Animated.spring(pressAnim, {
       toValue: 1,
       friction: 5,
@@ -56,17 +71,17 @@ function AnimatedTabItem({
 
   const iconScale = focusAnim.interpolate({
     inputRange: [0, 0.5, 1],
-    outputRange: [1, 1.18, 1.08],
+    outputRange: reducedMotion ? [1, 1, 1] : [1, 1.18, 1.08],
   });
 
   const iconTranslateY = focusAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0, -1.5],
+    outputRange: reducedMotion ? [0, 0] : [0, -1.5],
   });
 
   const pillScale = focusAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.92, 1],
+    outputRange: reducedMotion ? [1, 1] : [0.92, 1],
   });
 
   const tintColor = isFocused
@@ -134,20 +149,13 @@ function AnimatedTabItem({
 }
 
 export function BottomNavigation({ state, descriptors, navigation }) {
-  const { theme, isDark } = useTheme();
+  const { theme } = useTheme();
+  const reducedMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
 
-  const barBackground = isDark
-    ? 'rgba(18, 18, 18, 0.95)'
-    : 'rgba(255, 255, 255, 0.94)';
-
-  const activePillBg = isDark
-    ? 'rgba(183, 200, 255, 0.14)'
-    : 'rgba(82, 108, 168, 0.12)';
-
-  const activePillBorder = isDark
-    ? 'rgba(183, 200, 255, 0.24)'
-    : 'rgba(82, 108, 168, 0.22)';
+  const barBackground = theme.colors.barBackground;
+  const activePillBg = theme.colors.primarySoft;
+  const activePillBorder = theme.colors.primarySoftBorder;
 
   return (
     <View
@@ -183,6 +191,8 @@ export function BottomNavigation({ state, descriptors, navigation }) {
               canPreventDefault: true,
             });
 
+            // Focused re-tap: the screen's tabPress listener
+            // scrolls to top (unless it prevents default).
             if (!isFocused && !event.defaultPrevented) {
               navigation.navigate(route.name, route.params);
             }
@@ -207,6 +217,7 @@ export function BottomNavigation({ state, descriptors, navigation }) {
               theme={theme}
               activePillBg={activePillBg}
               activePillBorder={activePillBorder}
+              reducedMotion={reducedMotion}
             />
           );
         })}
@@ -234,10 +245,13 @@ const styles = StyleSheet.create({
   tabItem: {
     flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 48,
   },
   pill: {
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 48,
     paddingVertical: 7,
     paddingHorizontal: 8,
     width: '100%',

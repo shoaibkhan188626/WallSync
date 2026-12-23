@@ -71,6 +71,10 @@ jest.mock('../src/services/automationService', () => ({
   })),
   rotateNow: jest.fn(async () => ({})),
   getAutomationStatus: jest.fn(async () => null),
+  saveAutomation: jest.fn(async config => config),
+  cancelAutomation: jest.fn(async () => ({ cancelled: true })),
+  loadAutomationPendingCancellation: jest.fn(async () => null),
+  saveAutomationPendingCancellation: jest.fn(async () => {}),
 }));
 
 const wallpaper = (overrides = {}) => ({

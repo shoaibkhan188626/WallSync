@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { View, Animated, StyleSheet } from 'react-native';
 import { useTheme } from '../../hooks/useTheme';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 
 const SKELETON_ITEMS = [0, 1, 2, 3, 4, 5];
 // Staggered aspect ratios mirroring the masonry grid so the
@@ -10,8 +11,14 @@ const SKELETON_ASPECTS = [0.62, 0.78, 0.7, 0.55, 0.84, 0.66];
 export function WallpaperGridSkeleton({ count = 6 }) {
   const { theme } = useTheme();
   const pulseAnim = useRef(new Animated.Value(0.35)).current;
+  const reducedMotion = useReducedMotion();
 
   useEffect(() => {
+    if (reducedMotion) {
+      // Static placeholder, no pulsing.
+      pulseAnim.setValue(0.55);
+      return undefined;
+    }
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
@@ -28,7 +35,7 @@ export function WallpaperGridSkeleton({ count = 6 }) {
     );
     loop.start();
     return () => loop.stop();
-  }, [pulseAnim]);
+  }, [pulseAnim, reducedMotion]);
 
   const items = SKELETON_ITEMS.slice(0, count);
   const columns = [
@@ -37,7 +44,11 @@ export function WallpaperGridSkeleton({ count = 6 }) {
   ];
 
   return (
-    <View style={styles.grid}>
+    <View
+      style={styles.grid}
+      accessible={false}
+      importantForAccessibility="no-hide-descendants"
+    >
       {columns.map((column, columnIndex) => (
         <View
           key={`skeleton-column-${columnIndex}`}

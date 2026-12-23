@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { X, FolderPlus, Check, Folder } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
 import { GlassCard, AppText, AppButton, IconButton } from '../../../components';
 
@@ -16,6 +17,7 @@ export function CollectionPickerModal({ visible, onClose, wallpaper, wallpaperId
   const wallpaperIdResolved = wallpaper?.id || wallpaperId;
   const wallpaperArg = wallpaper || wallpaperIdResolved;
   const { theme } = useTheme();
+  const reducedMotion = useReducedMotion();
   const { collections, createCollection, toggleWallpaperInCollection } =
     useFavorites();
 
@@ -33,7 +35,7 @@ export function CollectionPickerModal({ visible, onClose, wallpaper, wallpaperId
     <Modal
       visible={visible}
       transparent
-      animationType="fade"
+      animationType={reducedMotion ? 'none' : 'fade'}
       onRequestClose={onClose}
     >
       <View
@@ -193,7 +195,7 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    height: 38,
+    height: 48,
     borderWidth: 1,
     includeFontPadding: false,
   },

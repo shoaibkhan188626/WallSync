@@ -10,6 +10,7 @@ export function ScreenContainer({
   padded = true,
   contentContainerStyle,
   style,
+  scrollRef,
 }) {
   const { theme, isDark } = useTheme();
   const insets = useSafeAreaInsets();
@@ -39,6 +40,7 @@ export function ScreenContainer({
       />
       {scrollable ? (
         <ScrollView
+          ref={scrollRef}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[

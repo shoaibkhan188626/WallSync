@@ -15,6 +15,7 @@ import {
 } from '../../../components';
 import { WALLPAPER_TARGETS } from '../../../services/wallpaperService';
 import { detailsStyles as styles } from './detailsStyles';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 
 const TARGET_OPTIONS = [
   {
@@ -44,11 +45,12 @@ export function ApplySheet({
   theme,
   handleApplyTarget,
 }) {
+  const reducedMotion = useReducedMotion();
   return (
     <Modal
       visible={applySheetVisible}
       transparent
-      animationType="fade"
+      animationType={reducedMotion ? 'none' : 'fade'}
       onRequestClose={() => setApplySheetVisible(false)}
     >
       <View
@@ -134,11 +136,12 @@ export function AttributionSheet({
   theme,
   attribution,
 }) {
+  const reducedMotion = useReducedMotion();
   return (
     <Modal
       visible={attributionVisible}
       transparent
-      animationType="fade"
+      animationType={reducedMotion ? 'none' : 'fade'}
       onRequestClose={() => setAttributionVisible(false)}
     >
       <View

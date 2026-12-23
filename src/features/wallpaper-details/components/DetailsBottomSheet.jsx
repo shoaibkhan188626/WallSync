@@ -1,11 +1,25 @@
 import React from 'react';
-import { View, ScrollView, Pressable, Animated } from 'react-native';
+import {
+  View,
+  ScrollView,
+  Pressable,
+  Animated,
+  ActivityIndicator,
+} from 'react-native';
 import {
   Wallpaper,
   ShieldCheck,
   Maximize2,
   Download,
   SlidersHorizontal,
+  Info,
+  Share2,
+  FolderPlus,
+  RotateCcw,
+  Eye,
+  Home,
+  Lock,
+  Check,
 } from 'lucide-react-native';
 import {
   GlassCard,
@@ -17,10 +31,51 @@ import { PhotographerLink } from '../../photographer/components/PhotographerLink
 import { SimilarWallpapersRail } from './SimilarWallpapersRail';
 import { describeEdits, hasEdits } from '../../../utils/customization';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
+import { nextPreviewMode } from '../../../utils/lockPreview';
 import { detailsStyles as styles } from './detailsStyles';
 
-/** Compact bottom sheet: provider/dimensions, title, photographer,
- * Apply/Download/Customize, licence line and the similar rail. */
+// Labelled secondary action chip (>=48dp target). These actions
+// used to be icon-only buttons in the top bar.
+function SheetActionChip({
+  icon,
+  label,
+  accessibilityLabel,
+  accessibilityState,
+  onPress,
+  disabled = false,
+  theme,
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel || label}
+      accessibilityState={accessibilityState}
+      style={({ pressed }) => [
+        styles.sheetActionChip,
+        {
+          backgroundColor: theme.colors.glass,
+          borderColor: theme.colors.glassBorder,
+        },
+        pressed && styles.pressedDim,
+        disabled && styles.pressedDim,
+      ]}
+    >
+      {icon}
+      <AppText variant="label" style={styles.sheetActionChipText}>
+        {label}
+      </AppText>
+    </Pressable>
+  );
+}
+
+/** Compact bottom sheet: provider/dimensions/HD state, title,
+ * photographer, Apply/Download/Customize, the secondary actions
+ * moved from the top bar (preview/info/share/collection/reset
+ * zoom), licence line and the similar rail. While a lock/home
+ * preview is showing the sheet hides and only the floating
+ * preview chip remains, so preview can always be cycled/exited. */
 export function DetailsBottomSheet({
   hudVisible,
   previewMode,
@@ -47,15 +102,67 @@ export function DetailsBottomSheet({
   isFavorite,
   isReady,
   toggleFavorite,
+  hdBadge,
+  isZoomed,
+  resetZoom,
+  setPreviewMode,
+  setInfoVisible,
+  handleShare,
+  sharing,
+  setPickerVisible,
 }) {
+  const overlayText = theme.colors.overlayText;
+  const hdLoaded = hdBadge.state === 'loaded';
+  const hdPillTextColor = hdLoaded
+    ? theme.colors.onPrimary ?? '#090B10'
+    : theme.colors.textSecondary;
+  const previewLabel =
+    previewMode === 'off'
+      ? 'Show lock screen preview'
+      : previewMode === 'lock'
+        ? 'Show home screen preview'
+        : 'Hide screen preview';
+
   return (
     <Animated.View
-      pointerEvents={hudVisible && previewMode === 'off' ? 'box-none' : 'none'}
-      style={[
-        styles.bottomSheetWrap,
-        { opacity: previewMode === 'off' ? hudOpacity : 0 },
-      ]}
+      pointerEvents={hudVisible ? 'box-none' : 'none'}
+      style={[styles.bottomSheetWrap, { opacity: hudOpacity }]}
     >
+      {previewMode !== 'off' ? (
+        <View
+          style={{
+            paddingBottom: insets.bottom + theme.spacing.md,
+            paddingHorizontal: theme.spacing.md,
+          }}
+        >
+          <Pressable
+            onPress={() => setPreviewMode(nextPreviewMode)}
+            accessibilityRole="button"
+            accessibilityLabel={previewLabel}
+            accessibilityState={{ selected: true }}
+            style={({ pressed }) => [
+              styles.previewModeChip,
+              styles.darkGlassBtn,
+              pressed && styles.pressedDim,
+            ]}
+          >
+            {previewMode === 'lock' ? (
+              <Lock size={16} color={overlayText} />
+            ) : (
+              <Home size={16} color={overlayText} />
+            )}
+            <AppText
+              variant="label"
+              color={overlayText}
+              style={styles.sheetActionChipText}
+            >
+              {previewMode === 'lock'
+                ? 'Show home preview'
+                : 'Exit preview'}
+            </AppText>
+          </Pressable>
+        </View>
+      ) : (
       <ScrollView
         showsVerticalScrollIndicator={false}
         // Compact sheet: capped well under half the screen so the
@@ -82,15 +189,60 @@ export function DetailsBottomSheet({
               variant="label"
               color="primary"
               numberOfLines={1}
-              style={{ letterSpacing: 1.1 }}
+              style={{ letterSpacing: 1.1, flexShrink: 1 }}
             >
               {source.provider.toUpperCase()}
             </AppText>
-            {dimensions && (
-              <AppText variant="label" color="textSecondary" numberOfLines={1}>
-                {dimensions.width} × {dimensions.height}
-              </AppText>
-            )}
+            <View style={styles.badgeRowEnd}>
+              {dimensions && (
+                <AppText
+                  variant="label"
+                  color="textSecondary"
+                  numberOfLines={1}
+                >
+                  {dimensions.width} × {dimensions.height}
+                </AppText>
+              )}
+              {/* HD state, moved from the top bar. Filled = the
+                  distinct full-resolution original is on screen. */}
+              <View
+                accessible
+                accessibilityLabel={hdBadge.accessibilityLabel}
+                style={[
+                  styles.sheetHdPill,
+                  {
+                    backgroundColor: hdLoaded
+                      ? theme.colors.primary
+                      : theme.colors.surfaceElevated,
+                    borderColor: hdLoaded
+                      ? theme.colors.primary
+                      : theme.colors.glassBorder,
+                  },
+                ]}
+              >
+                {hdBadge.showSpinner && (
+                  <ActivityIndicator
+                    size="small"
+                    color={theme.colors.primary}
+                  />
+                )}
+                {hdBadge.showCheck && (
+                  <Check size={13} color={hdPillTextColor} strokeWidth={3} />
+                )}
+                <AppText
+                  variant="label"
+                  color={hdPillTextColor}
+                  numberOfLines={1}
+                  style={{
+                    marginLeft:
+                      hdBadge.showSpinner || hdBadge.showCheck ? 6 : 0,
+                    fontSize: 12,
+                  }}
+                >
+                  {hdBadge.label}
+                </AppText>
+              </View>
+            </View>
           </View>
 
           <AppText
@@ -147,6 +299,54 @@ export function DetailsBottomSheet({
               style={[styles.customizeAction, styles.compactAction]}
             />
           </View>
+          {/* Secondary actions moved from the top bar, labelled
+              so nothing is icon-only. */}
+          <View
+            style={[
+              styles.sheetActionRow,
+              { marginTop: theme.spacing.xs, gap: theme.spacing.xs },
+            ]}
+          >
+            <SheetActionChip
+              theme={theme}
+              icon={<Eye size={16} color={theme.colors.text} />}
+              label="Preview"
+              accessibilityLabel={previewLabel}
+              accessibilityState={{ selected: previewMode !== 'off' }}
+              onPress={() => setPreviewMode(nextPreviewMode)}
+            />
+            <SheetActionChip
+              theme={theme}
+              icon={<Info size={16} color={theme.colors.text} />}
+              label="Info"
+              accessibilityLabel="Wallpaper info and your history"
+              onPress={() => setInfoVisible(true)}
+            />
+            <SheetActionChip
+              theme={theme}
+              icon={<Share2 size={16} color={theme.colors.text} />}
+              label={sharing ? 'Sharing…' : 'Share'}
+              accessibilityLabel="Share wallpaper with attribution"
+              onPress={handleShare}
+              disabled={sharing}
+            />
+            <SheetActionChip
+              theme={theme}
+              icon={<FolderPlus size={16} color={theme.colors.text} />}
+              label="Collection"
+              accessibilityLabel="Add to collection"
+              onPress={() => setPickerVisible(true)}
+            />
+            {isZoomed && (
+              <SheetActionChip
+                theme={theme}
+                icon={<RotateCcw size={16} color={theme.colors.text} />}
+                label="Reset zoom"
+                onPress={resetZoom}
+              />
+            )}
+          </View>
+
           {hasEdits(edits) && (
             <AppText
               variant="caption"
@@ -165,7 +365,6 @@ export function DetailsBottomSheet({
           <View style={styles.infoGrid}>
             <Pressable
               onPress={() => setAttributionVisible(true)}
-              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={`Licence and attribution: ${license.type}`}
               style={({ pressed }) => [
@@ -217,6 +416,7 @@ export function DetailsBottomSheet({
           />
         </GlassCard>
       </ScrollView>
+      )}
     </Animated.View>
   );
 }

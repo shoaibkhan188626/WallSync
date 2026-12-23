@@ -130,7 +130,11 @@ export function WallpaperViewer({
       >
         <Heart
           size={84}
-          color={liked ? theme.colors.danger : '#F4F5F8'}
+          color={
+            liked
+              ? theme.colors.danger
+              : theme.colors.overlayText
+          }
           fill={liked ? theme.colors.danger : 'transparent'}
         />
       </Animated.View>

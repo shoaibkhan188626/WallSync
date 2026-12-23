@@ -1,16 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated } from 'react-native';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 
 /**
  * Details status toast: message + tone + fade animation.
  * showStatus(message, tone, autoDismiss) — auto-dismisses after
  * 3.5s unless told not to (in-flight apply/download states).
+ * With reduced motion the fades are skipped (instant show/hide);
+ * the 3.5s reading time is kept.
  */
 export function useToast() {
   const [statusMessage, setStatusMessage] = useState('');
   const [statusTone, setStatusTone] = useState('primary');
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const toastTimerRef = useRef(null);
+  const reducedMotion = useReducedMotion();
+  const reducedMotionRef = useRef(false);
+  reducedMotionRef.current = reducedMotion;
 
   useEffect(
     () => () => {
@@ -28,18 +34,28 @@ export function useToast() {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
-      Animated.timing(toastOpacity, {
-        toValue: 1,
-        duration: 180,
-        useNativeDriver: true,
-      }).start();
+      const reduced = reducedMotionRef.current;
+      if (reduced) {
+        toastOpacity.setValue(1);
+      } else {
+        Animated.timing(toastOpacity, {
+          toValue: 1,
+          duration: 180,
+          useNativeDriver: true,
+        }).start();
+      }
       if (autoDismiss) {
         toastTimerRef.current = setTimeout(() => {
-          Animated.timing(toastOpacity, {
-            toValue: 0,
-            duration: 220,
-            useNativeDriver: true,
-          }).start(() => setStatusMessage(''));
+          if (reducedMotionRef.current) {
+            toastOpacity.setValue(0);
+            setStatusMessage('');
+          } else {
+            Animated.timing(toastOpacity, {
+              toValue: 0,
+              duration: 220,
+              useNativeDriver: true,
+            }).start(() => setStatusMessage(''));
+          }
         }, 3500);
       }
     },

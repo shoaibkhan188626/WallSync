@@ -1,12 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  View,
-  Pressable,
-  Switch,
-  StyleSheet,
-  ToastAndroid,
-  Platform,
-} from 'react-native';
+import React, { useContext } from 'react';
+import { View, Pressable, Switch, StyleSheet } from 'react-native';
 import {
   RefreshCw,
   Wifi,
@@ -17,33 +10,23 @@ import {
   Plus,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
-import { useFavorites } from '../../../hooks/useFavorites';
-import { API_BASE_URL } from '../../../config/api';
 import {
   WALLPAPER_CATEGORIES,
   WALLPAPER_PROVIDERS,
 } from '../../../utils/constants';
-import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import {
   AUTOMATION_INTERVALS_HOURS,
   AUTOMATION_MODE_OPTIONS,
   automationProviderLabel,
-  buildAutomationPayload,
   formatHourLabel,
-  normalizeAutomation,
-  validateAutomation,
 } from '../../../utils/automation';
 import {
-  loadVaultManifest,
-  subscribeVaultManifest,
-} from '../../../services/vaultService';
-import {
-  getAutomationStatus,
-  loadAutomation,
-  rotateNow,
-  syncAutomation,
-} from '../../../services/automationService';
+  AutomationSyncContext,
+  AutomationSyncProvider,
+  useAutomationSync,
+} from '../AutomationSyncProvider';
 import { GlassCard, AppText, AppButton, Divider } from '../../../components';
+import { formatAutomationStatus } from '../automationStatus';
 
 const TARGET_OPTIONS = [
   { key: 'home', label: 'Home' },
@@ -56,7 +39,7 @@ const SOURCE_OPTIONS = [
   { key: 'category', label: 'Live category' },
 ];
 
-function ChipRow({ options, selectedKey, onSelect, theme }) {
+function ChipRow({ options, selectedKey, onSelect, theme, disabled = false }) {
   return (
     <View style={styles.chipRow}>
       {options.map(({ key, label }) => {
@@ -64,10 +47,11 @@ function ChipRow({ options, selectedKey, onSelect, theme }) {
         return (
           <Pressable
             key={String(key)}
+            disabled={disabled}
             onPress={() => onSelect(key)}
             accessibilityRole="button"
             accessibilityLabel={label}
-            accessibilityState={{ selected }}
+            accessibilityState={{ selected, disabled }}
             style={[
               styles.chip,
               {
@@ -91,7 +75,7 @@ function ChipRow({ options, selectedKey, onSelect, theme }) {
   );
 }
 
-function HourStepper({ label, hour, onChange, theme }) {
+function HourStepper({ label, hour, onChange, theme, disabled = false }) {
   const step = delta => onChange((hour + delta + 24) % 24);
   return (
     <View style={styles.hourStepper}>
@@ -99,6 +83,8 @@ function HourStepper({ label, hour, onChange, theme }) {
         {label}
       </AppText>
       <Pressable
+        disabled={disabled}
+        accessibilityState={{ disabled }}
         onPress={() => step(-1)}
         accessibilityRole="button"
         accessibilityLabel={`${label} one hour earlier`}
@@ -110,6 +96,8 @@ function HourStepper({ label, hour, onChange, theme }) {
         {formatHourLabel(hour)}
       </AppText>
       <Pressable
+        disabled={disabled}
+        accessibilityState={{ disabled }}
         onPress={() => step(1)}
         accessibilityRole="button"
         accessibilityLabel={`${label} one hour later`}
@@ -121,187 +109,26 @@ function HourStepper({ label, hour, onChange, theme }) {
   );
 }
 
-export function AutomationPanel() {
+function AutomationPanelControls() {
   const { theme } = useTheme();
-  const { favoriteIds, collections, savedWallpapersMap, getSavedWallpaperById, isReady } =
-    useFavorites();
-  const [config, setConfig] = useState(() => normalizeAutomation({}));
-  const [loaded, setLoaded] = useState(false);
-  const [message, setMessage] = useState('');
-  const [status, setStatus] = useState(null);
-  const [rotating, setRotating] = useState(false);
-  const lastSyncedSignatureRef = useRef('');
-  const [vaultManifest, setVaultManifest] = useState({});
-  // Last-known live-category items for the offline snapshot, keyed by
-  // category|provider so a stale fetch can never seed another
-  // selection's snapshot. The native worker live-fetches on each run;
-  // this snapshot is only its offline/failure fallback.
-  const [categorySnapshot, setCategorySnapshot] = useState({ key: '', items: [] });
+  const {
+    config,
+    loaded,
+    loadError,
+    syncState,
+    message,
+    status,
+    rotating,
+    payload,
+    validation,
+    collections,
+    applyConfig,
+    handleRotateNow,
+  } = useAutomationSync();
 
-  // Phase C: vault manifest drives file:// preference in snapshot
-  // URLs; subscribe so vault sync/clear updates payloads live.
-  useEffect(() => {
-    let cancelled = false;
-    loadVaultManifest()
-      .then(manifest => {
-        if (!cancelled) setVaultManifest(manifest);
-      })
-      .catch(() => {});
-    const unsubscribe = subscribeVaultManifest(setVaultManifest);
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (config.sourceType !== 'category') {
-      return undefined;
-    }
-    const key = `${config.category}|${config.provider}`;
-    let cancelled = false;
-    fetchDiscoverWallpapers({
-      category: config.category,
-      provider: config.provider,
-      page: 1,
-      pageSize: 20,
-    })
-      .then(result => {
-        if (cancelled) return;
-        // Offline mock samples are never seeded into rotation: their
-        // provider is relabelled/unverified, so rotating them would
-        // misrepresent the selected source. Empty snapshot + live
-        // worker fetch is the honest fallback.
-        setCategorySnapshot({
-          key,
-          items:
-            result.isOfflineFallback || result.fetchFailed ? [] : result.items,
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setCategorySnapshot({ key, items: [] });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [config.sourceType, config.category, config.provider]);
-
-  const context = useMemo(
-    () => ({
-      favoriteWallpapers: favoriteIds.map(id => getSavedWallpaperById(id)).filter(Boolean),
-      collections,
-      savedWallpapersMap,
-      vaultManifest,
-      categoryWallpapers:
-        categorySnapshot.key === `${config.category}|${config.provider}`
-          ? categorySnapshot.items
-          : [],
-    }),
-    [
-      favoriteIds,
-      collections,
-      savedWallpapersMap,
-      getSavedWallpaperById,
-      vaultManifest,
-      categorySnapshot,
-      config.category,
-      config.provider,
-    ],
-  );
-
-  const payload = useMemo(
-    () => buildAutomationPayload(config, { ...context, apiBaseUrl: API_BASE_URL }),
-    [config, context],
-  );
-  const validation = useMemo(
-    () => validateAutomation(config, payload),
-    [config, payload],
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const saved = await loadAutomation();
-      if (!cancelled) {
-        setConfig(saved);
-        setLoaded(true);
-      }
-      const nativeStatus = await getAutomationStatus();
-      if (!cancelled) {
-        setStatus(nativeStatus);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const applyConfig = useCallback(
-    async next => {
-      const normalized = normalizeAutomation(next);
-      setConfig(normalized);
-      const result = await syncAutomation(normalized, context);
-      lastSyncedSignatureRef.current = JSON.stringify(result.payload);
-      if (!normalized.enabled) {
-        setMessage('Auto-rotation is off.');
-      } else if (!result.validation.valid) {
-        setMessage(result.validation.errors[0]);
-      } else if (result.synced) {
-        setMessage(
-          result.validation.warnings[0] ||
-            `Rotating every ${normalized.intervalHours}h via WorkManager.`,
-        );
-      } else {
-        setMessage('Saved. Native scheduler unavailable — rebuild the Android app.');
-      }
-    },
-    [context],
-  );
-
-  // Keep the native offline snapshot fresh when favourites/collections
-  // change while rotation is enabled.
-  useEffect(() => {
-    if (!loaded || !isReady || !config.enabled) {
-      return undefined;
-    }
-    const payload = buildAutomationPayload(config, { ...context, apiBaseUrl: API_BASE_URL });
-    const signature = JSON.stringify(payload);
-    if (signature === lastSyncedSignatureRef.current) {
-      return undefined;
-    }
-    const timer = setTimeout(() => {
-      syncAutomation(config, context)
-        .then(result => {
-          lastSyncedSignatureRef.current = JSON.stringify(result.payload);
-        })
-        .catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [loaded, isReady, config, context]);
-
-  const handleRotateNow = async () => {
-    setRotating(true);
-    try {
-      await rotateNow(config, context);
-      setMessage('Rotation queued — wallpaper will change shortly.');
-      setTimeout(() => {
-        getAutomationStatus().then(setStatus).catch(() => {});
-      }, 2500);
-    } catch (error) {
-      // Enqueue itself failed, so the worker will never run and its
-      // outcome toast will never fire — toast here instead. On
-      // success the worker toasts "Wallpaper rotated" (or the
-      // failure) once the apply actually finishes, same as the
-      // widget/tile path, so no success toast here to avoid doubles.
-      setMessage(error?.message || 'Unable to rotate now.');
-      if (Platform.OS === 'android') {
-        ToastAndroid.show('Wallpaper rotation failed', ToastAndroid.SHORT);
-      }
-    } finally {
-      setRotating(false);
-    }
-  };
-
+  // WS76: no control may persist anything before hydration, and
+  // a failed read keeps controls disabled with an explicit error.
+  const controlsDisabled = !loaded;
   const lastRunText = status?.lastRunAt
     ? `Last rotation: ${new Date(status.lastRunAt).toLocaleString()}`
     : 'No rotation has run yet.';
@@ -318,6 +145,7 @@ export function AutomationPanel() {
           </AppText>
         </View>
         <Switch
+          disabled={controlsDisabled}
           value={config.enabled}
           onValueChange={enabled => applyConfig({ ...config, enabled })}
           accessibilityLabel="Enable auto-rotation"
@@ -327,6 +155,7 @@ export function AutomationPanel() {
       <Divider spacing="md" />
       <AppText variant="label">TARGET</AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={TARGET_OPTIONS}
         selectedKey={config.target}
@@ -337,6 +166,7 @@ export function AutomationPanel() {
         EVERY
       </AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={AUTOMATION_INTERVALS_HOURS.map(h => ({ key: h, label: `${h}h` }))}
         selectedKey={config.intervalHours}
@@ -347,6 +177,7 @@ export function AutomationPanel() {
         SOURCE
       </AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={SOURCE_OPTIONS}
         selectedKey={config.sourceType}
@@ -360,6 +191,7 @@ export function AutomationPanel() {
           </AppText>
         ) : (
           <ChipRow
+            disabled={controlsDisabled}
             theme={theme}
             options={collections.map(c => ({ key: c.id, label: c.name }))}
             selectedKey={config.collectionId}
@@ -369,6 +201,7 @@ export function AutomationPanel() {
 
       {config.sourceType === 'category' && (
         <ChipRow
+          disabled={controlsDisabled}
           theme={theme}
           options={WALLPAPER_CATEGORIES.map(c => ({ key: c.id, label: c.label }))}
           selectedKey={config.category}
@@ -380,6 +213,7 @@ export function AutomationPanel() {
         PROVIDER
       </AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={WALLPAPER_PROVIDERS.map(p => ({ key: p.id, label: p.label }))}
         selectedKey={config.provider}
@@ -414,6 +248,7 @@ export function AutomationPanel() {
         MODE
       </AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={AUTOMATION_MODE_OPTIONS}
         selectedKey={config.mode}
@@ -439,6 +274,7 @@ export function AutomationPanel() {
           </AppText>
         </View>
         <Switch
+          disabled={controlsDisabled}
           value={config.timeAware}
           onValueChange={timeAware => applyConfig({ ...config, timeAware })}
           accessibilityLabel="Time-aware rotation"
@@ -447,12 +283,14 @@ export function AutomationPanel() {
       {config.timeAware && (
         <View style={{ marginTop: theme.spacing.sm }}>
           <HourStepper
+            disabled={controlsDisabled}
             theme={theme}
             label="Night starts"
             hour={config.nightStartHour}
             onChange={nightStartHour => applyConfig({ ...config, nightStartHour })}
           />
           <HourStepper
+            disabled={controlsDisabled}
             theme={theme}
             label="Night ends"
             hour={config.nightEndHour}
@@ -469,6 +307,7 @@ export function AutomationPanel() {
           </AppText>
         </View>
         <Switch
+          disabled={controlsDisabled}
           value={config.pauseOnBatterySaver}
           onValueChange={pauseOnBatterySaver =>
             applyConfig({ ...config, pauseOnBatterySaver })
@@ -484,6 +323,7 @@ export function AutomationPanel() {
           Wi-Fi only (unmetered network)
         </AppText>
         <Switch
+          disabled={controlsDisabled}
           value={config.wifiOnly}
           onValueChange={wifiOnly => applyConfig({ ...config, wifiOnly })}
           accessibilityLabel="Wi-Fi only"
@@ -495,6 +335,7 @@ export function AutomationPanel() {
           Only while charging
         </AppText>
         <Switch
+          disabled={controlsDisabled}
           value={config.chargingOnly}
           onValueChange={chargingOnly => applyConfig({ ...config, chargingOnly })}
           accessibilityLabel="Only while charging"
@@ -502,6 +343,7 @@ export function AutomationPanel() {
       </View>
 
       <AppButton
+        disabled={controlsDisabled}
         title={rotating ? 'Queuing…' : 'Rotate Now'}
         variant="glass"
         loading={rotating}
@@ -510,6 +352,26 @@ export function AutomationPanel() {
         style={{ marginTop: theme.spacing.md }}
       />
 
+      {controlsDisabled && (
+        <AppText variant="caption" color="danger" style={{ marginTop: theme.spacing.sm }}>
+          {loadError ||
+            'Loading auto-rotation settings…'}
+        </AppText>
+      )}
+      {loaded && (
+        <AppText
+          variant="caption"
+          color={
+            syncState?.status === 'failed' ||
+            syncState?.cancellationUnconfirmed
+              ? 'danger'
+              : 'textSecondary'
+          }
+          style={{ marginTop: theme.spacing.sm }}
+        >
+          {formatAutomationStatus({ config, syncState, loaded, loadError, validation })}
+        </AppText>
+      )}
       {Boolean(message) && (
         <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
           {message}
@@ -532,7 +394,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center' },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   chip: {
-    minHeight: 38,
+    minHeight: 48,
     paddingHorizontal: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -546,9 +408,9 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   stepBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -557,3 +419,22 @@ const styles = StyleSheet.create({
   flex1: { flex: 1 },
   rowText: { flex: 1, marginLeft: 12 },
 });
+
+/**
+ * Pure UI over AutomationSyncProvider (WS62): synchronisation is
+ * owned by the always-mounted provider in AppProviders, so
+ * collapsing this panel in Settings never stops native snapshot
+ * updates. Rendered standalone (tests), it mounts its own
+ * provider so the controls still work.
+ */
+export function AutomationPanel() {
+  const sync = useContext(AutomationSyncContext);
+  if (sync) {
+    return <AutomationPanelControls />;
+  }
+  return (
+    <AutomationSyncProvider>
+      <AutomationPanelControls />
+    </AutomationSyncProvider>
+  );
+}

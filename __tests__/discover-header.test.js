@@ -10,6 +10,7 @@ import ReactTestRenderer from 'react-test-renderer';
 import { ThemeProvider } from '../src/app/providers/ThemeProvider';
 import { FavoritesProvider } from '../src/app/providers/FavoritesProvider';
 import { DiscoverScreen } from '../src/features/discover/screens/DiscoverScreen';
+import { AutomationSyncContext } from '../src/features/automation/AutomationSyncContext';
 
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
@@ -87,6 +88,32 @@ test('Discover header keeps title, sliders shortcut and provider row', async () 
   );
   expect(providerChips.length).toBeGreaterThan(0);
 
+  await ReactTestRenderer.act(async () => {
+    renderer.unmount();
+  });
+});
+
+
+test('WS83 Discover shows neutral loading, not false off, during hydration', async () => {
+  const navigation = { navigate: jest.fn() };
+  let renderer;
+  await ReactTestRenderer.act(async () => {
+    renderer = ReactTestRenderer.create(
+      <ThemeProvider>
+        <FavoritesProvider>
+          <AutomationSyncContext.Provider
+            value={{ loaded: false, loadError: '', config: { enabled: true } }}>
+            <DiscoverScreen navigation={navigation} />
+          </AutomationSyncContext.Provider>
+        </FavoritesProvider>
+      </ThemeProvider>,
+    );
+  });
+  const texts = renderer.root
+    .findAll(node => typeof node.props?.children === 'string')
+    .map(node => node.props.children);
+  expect(texts).toContain('Loading auto-rotation settings…');
+  expect(texts.some(text => text.startsWith('Auto-rotation off'))).toBe(false);
   await ReactTestRenderer.act(async () => {
     renderer.unmount();
   });

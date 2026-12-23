@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   View,
   ScrollView,
@@ -19,7 +19,9 @@ import {
   X,
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
+import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
 import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
@@ -36,6 +38,7 @@ import {
 
 export function FavoritesScreen({ navigation }) {
   const { theme } = useTheme();
+  const reducedMotion = useReducedMotion();
   const {
     favoriteIds = [],
     isFavorite,
@@ -55,6 +58,16 @@ export function FavoritesScreen({ navigation }) {
   const [renamingId, setRenamingId] = useState(null);
   const [renameText, setRenameText] = useState('');
   const [menuCollection, setMenuCollection] = useState(null);
+  const listRef = useRef(null);
+
+  // Re-tapping the already-focused Favourites tab scrolls the
+  // grid back to the top (deferred past tabPress dispatch, WS78).
+  useTabRetapScroll(navigation, () => {
+    listRef.current?.scrollToOffset({
+      offset: 0,
+      animated: !reducedMotion,
+    });
+  });
 
   const activeCollection = useMemo(
     () => collections.find(col => col.id === selectedCollectionId) || null,
@@ -374,6 +387,17 @@ export function FavoritesScreen({ navigation }) {
           )}
         </View>
 
+        <View
+          style={[
+            styles.accentRule,
+            {
+              backgroundColor: theme.colors.primary,
+              borderRadius: theme.radius.full,
+              marginBottom: theme.spacing.md,
+            },
+          ]}
+        />
+
         <AppText variant="subheading" align="center">
           {activeCollection
             ? `${activeCollection.name} is empty`
@@ -406,6 +430,7 @@ export function FavoritesScreen({ navigation }) {
   return (
     <ScreenContainer>
       <MasonryWallpaperGrid
+        ref={listRef}
         items={isReady ? displayedWallpapers : []}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={isReady ? renderEmpty() : (<GlassCard variant="glass" padding="xl"><AppText variant="caption" align="center">Loading saved wallpapers...</AppText></GlassCard>)}
@@ -420,7 +445,7 @@ export function FavoritesScreen({ navigation }) {
       <Modal
         visible={Boolean(menuCollection)}
         transparent
-        animationType="fade"
+        animationType={reducedMotion ? 'none' : 'fade'}
         onRequestClose={() => setMenuCollection(null)}
       >
         <Pressable
@@ -490,12 +515,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 14,
     paddingVertical: 10,
-    minHeight: 44,
+    minHeight: 48,
     borderWidth: 1,
   },
   inlineRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 48,
   },
   inlineInput: {
     flex: 1,
@@ -520,9 +546,13 @@ const styles = StyleSheet.create({
   center: {
     alignItems: 'center',
   },
+  accentRule: {
+    width: 28,
+    height: 3,
+  },
   iconCircle: {
     width: 52,
-    height: 52,
+    minHeight: 52,
     alignItems: 'center',
     justifyContent: 'center',
   },

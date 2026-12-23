@@ -1,7 +1,20 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
-import { Moon, Sun, Smartphone, ShieldCheck, Scale, ChevronRight } from 'lucide-react-native';
+import React, { useContext, useEffect, useRef, useState } from 'react';
+import { View, Pressable, StyleSheet } from 'react-native';
+import {
+  Moon,
+  Sun,
+  Smartphone,
+  ShieldCheck,
+  Scale,
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
+import { useReducedMotion } from '../../../hooks/useReducedMotion';
+import { AutomationSyncContext } from '../../automation/AutomationSyncContext';
+import { formatAutomationStatus } from '../../automation/automationStatus';
+import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import { AutomationPanel } from '../../automation/components/AutomationPanel';
 import { HistoryPanel } from '../../history/components/HistoryPanel';
 import { VaultPanel } from '../../vault/components/VaultPanel';
@@ -20,11 +33,119 @@ const THEME_OPTIONS = [
   { key: 'system', label: 'System', icon: Smartphone },
 ];
 
+/**
+ * Collapsed-by-default settings section: a summary row that
+ * expands to reveal the full panel, so Settings opens as a short
+ * list of sections instead of every control at once.
+ * keepMountedAfterExpand: once opened, the panel stays mounted
+ * (hidden) while collapsed, so in-flight work and its progress /
+ * result state survive a collapse — used by the Vault, where
+ * collapsing mid-download must not lose the download state.
+ */
+function CollapsibleSection({
+  title,
+  summary,
+  expanded,
+  onToggle,
+  keepMountedAfterExpand = false,
+  children,
+}) {
+  const [hasExpanded, setHasExpanded] = useState(expanded);
+  useEffect(() => {
+    if (expanded) {
+      setHasExpanded(true);
+    }
+  }, [expanded]);
+  const renderChildren =
+    expanded || (keepMountedAfterExpand && hasExpanded);
+  const { theme } = useTheme();
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+  return (
+    <View>
+      <GlassCard variant="surface" padding="sm">
+        <Pressable
+          onPress={onToggle}
+          accessibilityRole="button"
+          accessibilityLabel={title}
+          accessibilityValue={{ text: summary }}
+          accessibilityHint={
+            expanded ? 'Double tap to collapse' : 'Double tap to expand'
+          }
+          accessibilityState={{ expanded }}
+          style={styles.sectionHeaderRow}
+        >
+          <View style={styles.flex}>
+            <AppText variant="subheading">{title}</AppText>
+            <AppText variant="caption" style={styles.cardSubtitle}>
+              {summary}
+            </AppText>
+          </View>
+          <Chevron
+            size={20}
+            color={theme.colors.textSecondary}
+            style={{ marginLeft: theme.spacing.sm }}
+          />
+        </Pressable>
+      </GlassCard>
+      {renderChildren && (
+        <View
+          style={[
+            styles.sectionBody,
+            !expanded && styles.sectionBodyHidden,
+          ]}
+          accessibilityElementsHidden={!expanded}
+          importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
+        >
+          {children}
+        </View>
+      )}
+    </View>
+  );
+}
+
 export function SettingsScreen({ navigation }) {
   const { theme, themePreference, setThemeMode } = useTheme();
+  const reducedMotion = useReducedMotion();
+  const [automationExpanded, setAutomationExpanded] = useState(false);
+  const [vaultExpanded, setVaultExpanded] = useState(false);
+  const [vaultStatus, setVaultStatus] = useState(null);
+  const scrollRef = useRef(null);
+
+  // Auto-rotation status stays visible here even after the
+  // Discover card is dismissed. It consumes the provider's live
+  // config (WS75) — no duplicate storage read, and the summary
+  // updates while editing inside the expanded section.
+  const automationSync = useContext(AutomationSyncContext);
+  const automation = automationSync?.loaded ? automationSync.config : null;
+
+  // Re-tapping the already-focused Settings tab scrolls back to
+  // the top, like the grid tabs (deferred past tabPress dispatch).
+  useTabRetapScroll(navigation, () => {
+    scrollRef.current?.scrollTo({
+      y: 0,
+      animated: !reducedMotion,
+    });
+  });
+
+  const automationSummary = formatAutomationStatus({
+    config: automation,
+    syncState: automationSync?.syncState,
+    loaded: automationSync?.loaded,
+    loadError: automationSync?.loadError,
+    validation: automationSync?.validation,
+  });
+
+  const vaultSummary =
+    vaultStatus?.busy && vaultStatus.progress
+      ? `Downloading ${vaultStatus.progress.done}/${vaultStatus.progress.total}…`
+      : vaultStatus?.busy
+        ? 'Updating offline vault…'
+        : vaultStatus?.message
+          ? vaultStatus.message
+          : 'Favourite originals stored on this device for network-free rotation';
 
   return (
-    <ScreenContainer scrollable>
+    <ScreenContainer scrollable scrollRef={scrollRef}>
       <ScreenHeader subtitle="Preferences" title="Settings" />
 
       <SectionHeader
@@ -67,21 +188,29 @@ export function SettingsScreen({ navigation }) {
 
       <Divider spacing="xl" />
 
-      <SectionHeader
+      <CollapsibleSection
         title="Auto-Rotation"
-        subtitle="Scheduled wallpaper changes from favourites, a collection, or a live category"
-      />
-
-      <AutomationPanel />
+        summary={automationSummary}
+        expanded={automationExpanded}
+        onToggle={() => setAutomationExpanded(prev => !prev)}
+      >
+        <AutomationPanel />
+      </CollapsibleSection>
 
       <Divider spacing="xl" />
 
-      <SectionHeader
+      <CollapsibleSection
         title="Offline Vault"
-        subtitle="Favourite originals stored on this device for network-free rotation"
-      />
-
-      <VaultPanel />
+        summary={vaultSummary}
+        keepMountedAfterExpand
+        expanded={vaultExpanded}
+        onToggle={() => setVaultExpanded(prev => !prev)}
+      >
+        <VaultPanel onStatusChange={setVaultStatus} />
+      </CollapsibleSection>
+      {/* Vault finish/failure is announced once by VaultPanel via
+          AccessibilityInfo — no hidden live region here (it could
+          double-announce expanded and stay silent collapsed). */}
 
       <Divider spacing="xl" />
 
@@ -121,8 +250,8 @@ export function SettingsScreen({ navigation }) {
       <Divider spacing="xl" />
 
       <SectionHeader
-        title="Wallpaper Engine"
-        subtitle="Native Android wallpaper application"
+        title="Applying wallpapers"
+        subtitle="How WallSync sets your home and lock screens"
       />
 
       <GlassCard variant="surface">
@@ -130,10 +259,10 @@ export function SettingsScreen({ navigation }) {
           <ShieldCheck size={20} color={theme.colors.success} />
           <View style={{ flex: 1, marginLeft: theme.spacing.sm }}>
             <AppText variant="bodyMedium" weight="semibold">
-              Wallpaper Engine Ready
+              Ready to apply wallpapers
             </AppText>
             <AppText variant="caption" style={{ marginTop: 2 }}>
-              React Native 0.88.1 • Native Kotlin WallpaperManager bridge
+              WallSync can set your home screen, lock screen, or both.
             </AppText>
           </View>
         </View>
@@ -153,6 +282,20 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 48,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 48,
+    paddingHorizontal: 4,
+    paddingVertical: 4,
+  },
+  sectionBody: {
+    marginTop: 12,
+  },
+  sectionBodyHidden: {
+    display: 'none',
   },
   flex: { flex: 1 },
   cardSubtitle: { marginTop: 2 },

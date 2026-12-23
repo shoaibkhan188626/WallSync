@@ -89,6 +89,6 @@ export function LicencesScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  linkRow: { flexDirection: 'row', alignItems: 'center', minHeight: 32 },
+  linkRow: { flexDirection: 'row', alignItems: 'center', minHeight: 48 },
   linkPressed: { opacity: 0.7 },
 });
