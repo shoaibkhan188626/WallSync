@@ -195,6 +195,13 @@ export function AutomationSyncProvider({ children }) {
   // the current config, never the one captured at fetch start.
   const latestRef = useRef({ config, context: null, categorySnapshot, loaded });
   const applyConfigRef = useRef(null);
+  // WS99: automatic re-applies (foreground retry of a retained
+  // request, cancellation-unconfirmed re-apply, hydration
+  // reconcile) must not manufacture a newer user intention, so
+  // they enter through separate entry points that keep the
+  // original request identity / current-config guard.
+  const retryPendingConfigRef = useRef(null);
+  const reapplyCurrentConfigRef = useRef(null);
   // WS95: a requested config whose cancellation marker could not
   // be persisted AND whose pre-emptive cancel was not confirmed.
   // The previous config stays durable (and in memory); this is
@@ -207,8 +214,23 @@ export function AutomationSyncProvider({ children }) {
   // only when the requested config itself is reconciled into
   // the durable config, or superseded by a newer request.
   const [pendingRequestedConfig, setPendingRequestedConfig] = useState(null);
-  const updatePendingRequestedConfig = useCallback(next => {
+  // WS99: explicit user requests carry an identity assigned at
+  // submission time, not execution time. The FIFO queue
+  // serialises execution, but a foreground retry of an older
+  // retained request can be enqueued AFTER a newer explicit
+  // request that is still waiting — enqueue order is not user
+  // intent order. The retry keeps its original request id, so
+  // at execution it can tell it has been superseded and stand
+  // down instead of overriding the newer explicit decision.
+  const explicitRequestSeqRef = useRef(0);
+  const latestExplicitRequestIdRef = useRef(0);
+  const pendingRequestedIdRef = useRef(null);
+  const updatePendingRequestedConfig = useCallback((next, requestId) => {
     pendingRequestedConfigRef.current = next;
+    // No id means the obligation came from an automatic
+    // re-apply of the durable config; its retry may only run
+    // while that config is still the durable one (WS99).
+    pendingRequestedIdRef.current = next ? (requestId ?? 'automatic') : null;
     setPendingRequestedConfig(next);
   }, []);
   const sameRequestedConfig = useCallback(
@@ -1082,8 +1104,14 @@ export function AutomationSyncProvider({ children }) {
       // clears it only once the config becomes durable, and
       // re-arms it if marker+cancel fail again.
       const pendingRequested = pendingRequestedConfigRef.current;
-      if (pendingRequested && applyConfigRef.current) {
-        applyConfigRef.current(pendingRequested);
+      if (pendingRequested && retryPendingConfigRef.current) {
+        // WS99: retry with the retained request's original id —
+        // if a newer explicit request was submitted while this
+        // retry queued behind it, the retry stands down.
+        retryPendingConfigRef.current(
+          pendingRequested,
+          pendingRequestedIdRef.current,
+        );
         return;
       }
       if (syncStateRef.current.cancellationUnconfirmed) {
@@ -1110,16 +1138,16 @@ export function AutomationSyncProvider({ children }) {
           // cancel confirms; category-pending configs suspend.
           if (
             validateAutomation(latest, latestPayload).valid &&
-            applyConfigRef.current
+            reapplyCurrentConfigRef.current
           ) {
             suspendNative(latest, 'failed');
-          } else if (applyConfigRef.current) {
-            applyConfigRef.current(latest);
+          } else if (reapplyCurrentConfigRef.current) {
+            reapplyCurrentConfigRef.current(latest);
           }
-        } else if (!latest.enabled && applyConfigRef.current) {
+        } else if (!latest.enabled && reapplyCurrentConfigRef.current) {
           // Disable whose cancellation was unconfirmed: re-apply
           // the disabled config to retry the native cancel.
-          applyConfigRef.current(latest);
+          reapplyCurrentConfigRef.current(latest);
         }
       }
     });
@@ -1133,7 +1161,48 @@ export function AutomationSyncProvider({ children }) {
   ]);
 
   const applyConfigInternal = useCallback(
-    async next => {
+    async (next, request = {}) => {
+      // WS99: a superseded request stands down at execution.
+      // Explicit requests and retained-request retries carry
+      // the id assigned when the user submitted them; if a
+      // newer explicit request exists by the time this queued
+      // operation runs, applying this one would override the
+      // user's latest decision (the newer request is ahead in
+      // the queue or already applied). Automatic re-applies of
+      // the durable config carry no id and instead must still
+      // match the current config at execution.
+      if (
+        typeof request.requestId === 'number' &&
+        request.requestId < latestExplicitRequestIdRef.current
+      ) {
+        if (pendingRequestedIdRef.current === request.requestId) {
+          updatePendingRequestedConfig(null);
+        }
+        return;
+      }
+      if (
+        request.requestId === 'automatic' &&
+        !sameRequestedConfig(
+          normalizeAutomation(next),
+          latestRef.current.config,
+        )
+      ) {
+        updatePendingRequestedConfig(null);
+        return;
+      }
+      if (request.automatic) {
+        const current = latestRef.current.config;
+        if (
+          !sameRequestedConfig(normalizeAutomation(next), current) ||
+          (pendingRequestedConfigRef.current &&
+            !sameRequestedConfig(
+              pendingRequestedConfigRef.current,
+              normalizeAutomation(next),
+            ))
+        ) {
+          return;
+        }
+      }
       // WS76: never persist from defaults before hydration, and
       // never persist at all after a failed read.
       if (!loaded) {
@@ -1205,7 +1274,7 @@ export function AutomationSyncProvider({ children }) {
         if (!markerPersisted) {
           cancellationConfirmed = await attemptCancelAutomation();
           if (!cancellationConfirmed) {
-            updatePendingRequestedConfig(normalized);
+            updatePendingRequestedConfig(normalized, request.requestId);
             updateSyncState({
               status: 'failed',
               nativeSuspended: false,
@@ -1326,7 +1395,7 @@ export function AutomationSyncProvider({ children }) {
       reconcileSyncResult(normalized, result);
       if (result.reason === 'marker-persistence-failed') {
         // Not durable: keep/re-arm the preserved request (WS97).
-        updatePendingRequestedConfig(normalized);
+        updatePendingRequestedConfig(normalized, request.requestId);
         // Reconcile already set the explicit WS95 message/state.
       } else if (result.reason === 'native-unavailable' && !normalized.enabled) {
         // WS93: never report "off" when the cancel never reached
@@ -1380,13 +1449,37 @@ export function AutomationSyncProvider({ children }) {
       updatePendingRequestedConfig,
     ],
   );
+  // WS99: identity is assigned synchronously at submission,
+  // before enqueueing, so queue position can never make an
+  // older intention look newer than a later explicit decision.
   const applyConfig = useCallback(
-    next => enqueueMutation(() => applyConfigInternal(next)),
+    next => {
+      explicitRequestSeqRef.current += 1;
+      const requestId = explicitRequestSeqRef.current;
+      latestExplicitRequestIdRef.current = requestId;
+      return enqueueMutation(() =>
+        applyConfigInternal(next, { requestId }),
+      );
+    },
+    [enqueueMutation, applyConfigInternal],
+  );
+  const retryPendingConfig = useCallback(
+    (next, requestId) =>
+      enqueueMutation(() => applyConfigInternal(next, { requestId })),
+    [enqueueMutation, applyConfigInternal],
+  );
+  const reapplyCurrentConfig = useCallback(
+    next =>
+      enqueueMutation(() =>
+        applyConfigInternal(next, { automatic: true }),
+      ),
     [enqueueMutation, applyConfigInternal],
   );
   useEffect(() => {
     applyConfigRef.current = applyConfig;
-  }, [applyConfig]);
+    retryPendingConfigRef.current = retryPendingConfig;
+    reapplyCurrentConfigRef.current = reapplyCurrentConfig;
+  }, [applyConfig, retryPendingConfig, reapplyCurrentConfig]);
 
   // WS90 hydration reconcile: a restored pending-cancellation
   // marker retries exactly once per marker. Disabled/invalid
@@ -1417,7 +1510,7 @@ export function AutomationSyncProvider({ children }) {
     if (!config.enabled || !check.valid) {
       pendingRetryAttemptedRef.current = attemptKey;
       pendingRestoredRef.current = false;
-      applyConfigRef.current?.(config);
+      reapplyCurrentConfigRef.current?.(config);
     } else if (
       !canPushPayload(
         config,

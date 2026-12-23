@@ -1939,4 +1939,90 @@ describe('WS62 automation sync survives panel collapse', () => {
     await ReactTestRenderer.act(async () => renderer.unmount());
   });
 
+  // --- WS99: automatic retry never overrides newer explicit ---
+  test('WS99 retained enable retry queued after explicit disable stands down', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig({ ...mockConfig, intervalHours: 12 });
+    });
+    expect(syncApi.pendingRequestedConfig.intervalHours).toBe(12);
+
+    // Slow mutation occupies the queue; explicit disable queues
+    // behind it, then foreground queues the older 12h retry
+    // after the disable. Enqueue order must not resurrect 12h.
+    let resolveRotate;
+    rotateNow.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRotate = resolve;
+        }),
+    );
+    await ReactTestRenderer.act(async () => {
+      syncApi.handleRotateNow();
+    });
+    await advance(50);
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig({ ...mockConfig, enabled: false });
+    });
+    await fg.foreground();
+    await fg.foreground();
+    await ReactTestRenderer.act(async () => {
+      resolveRotate({});
+    });
+    await advance(700);
+    expect(syncApi.config.enabled).toBe(false);
+    expect(mockScheduler.installed).toBeNull();
+    expect(syncApi.pendingRequestedConfig).toBeNull();
+    expect(syncApi.syncState.status).toBe('disabled');
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
+  test('WS99 retained disable retry queued after explicit enable stands down', async () => {
+    const fg = captureForeground();
+    const renderer = await renderTree(['a'], false);
+    await advance(700);
+    saveAutomationPendingCancellation.mockRejectedValueOnce(
+      new Error('storage down'),
+    );
+    cancelAutomation.mockRejectedValueOnce(new Error('native down'));
+    await ReactTestRenderer.act(async () => {
+      await syncApi.applyConfig({ ...mockConfig, enabled: false });
+    });
+    expect(syncApi.pendingRequestedConfig.enabled).toBe(false);
+
+    let resolveRotate;
+    rotateNow.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRotate = resolve;
+        }),
+    );
+    await ReactTestRenderer.act(async () => {
+      syncApi.handleRotateNow();
+    });
+    await advance(50);
+    await ReactTestRenderer.act(async () => {
+      syncApi.applyConfig({ ...mockConfig, intervalHours: 12 });
+    });
+    await fg.foreground();
+    await ReactTestRenderer.act(async () => {
+      resolveRotate({});
+    });
+    await advance(700);
+    expect(syncApi.config.enabled).toBe(true);
+    expect(syncApi.config.intervalHours).toBe(12);
+    expect(mockScheduler.installed.config.intervalHours).toBe(12);
+    expect(syncApi.pendingRequestedConfig).toBeNull();
+    expect(syncApi.syncState.status).toBe('synced');
+    fg.spy.mockRestore();
+    await ReactTestRenderer.act(async () => renderer.unmount());
+  });
+
 });
