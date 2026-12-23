@@ -8,6 +8,7 @@ import {
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useTheme } from '../../hooks/useTheme';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { MainTabNavigator } from './MainTabNavigator';
 import { WallpaperDetailsScreen } from '../../features/wallpaper-details/screens/WallpaperDetailsScreen';
 import { PhotographerScreen } from '../../features/photographer/screens/PhotographerScreen';
@@ -22,6 +23,7 @@ const Stack = createNativeStackNavigator();
 
 export function RootNavigator() {
   const { theme, isDark } = useTheme();
+  const reducedMotion = useReducedMotion();
   const navigationRef = useNavigationContainerRef();
   const lastImportPathRef = useRef(null);
 
@@ -78,24 +80,30 @@ export function RootNavigator() {
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: theme.colors.background },
-          animation: 'fade',
+          animation: reducedMotion ? 'none' : 'fade',
         }}
       >
         <Stack.Screen name="MainTabs" component={MainTabNavigator} />
         <Stack.Screen
           name="Licences"
           component={LicencesScreen}
-          options={{ animation: 'slide_from_right' }}
+          options={{
+            animation: reducedMotion ? 'none' : 'slide_from_right',
+          }}
         />
         <Stack.Screen
           name="ImportWallpaper"
           component={ImportScreen}
-          options={{ animation: 'slide_from_bottom' }}
+          options={{
+            animation: reducedMotion ? 'none' : 'slide_from_bottom',
+          }}
         />
         <Stack.Screen
           name="WallpaperDetails"
           component={WallpaperDetailsScreen}
-          options={{ animation: 'slide_from_bottom' }}
+          options={{
+            animation: reducedMotion ? 'none' : 'slide_from_bottom',
+          }}
         />
         {/* Stacked like Details so Details -> creator -> Details
             chains push/pop naturally and Back returns to the
@@ -103,7 +111,9 @@ export function RootNavigator() {
         <Stack.Screen
           name="Photographer"
           component={PhotographerScreen}
-          options={{ animation: 'slide_from_right' }}
+          options={{
+            animation: reducedMotion ? 'none' : 'slide_from_right',
+          }}
         />
       </Stack.Navigator>
     </NavigationContainer>

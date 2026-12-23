@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   View,
   Pressable,
@@ -7,7 +7,6 @@ import {
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useFocusEffect } from '@react-navigation/native';
 import {
   SlidersHorizontal,
   WifiOff,
@@ -30,7 +29,8 @@ import {
   FEED_PAGE_SIZE,
   usePaginatedFeed,
 } from '../../../hooks/usePaginatedFeed';
-import { loadAutomation } from '../../../services/automationService';
+import { AutomationSyncContext } from '../../automation/AutomationSyncContext';
+import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import { storage } from '../../../services/storage';
 import {
   ScreenContainer,
@@ -103,7 +103,9 @@ export function DiscoverScreen({ navigation }) {
   const hasLoadedRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
-  const [automation, setAutomation] = useState(null);
+  // Live provider config (WS75): no duplicate storage read on focus.
+  const automationSync = useContext(AutomationSyncContext);
+  const automation = automationSync?.loaded ? automationSync.config : null;
   const [showFilters, setShowFilters] = useState(null);
   // null = dismissal/seen flags not loaded yet; the card and hint
   // render only once known not dismissed/seen, so they never flash
@@ -152,21 +154,6 @@ export function DiscoverScreen({ navigation }) {
     storage.setString(LONG_PRESS_HINT_SEEN_KEY, '1').catch(() => {});
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      let cancelled = false;
-      loadAutomation()
-        .then(cfg => {
-          if (!cancelled) {
-            setAutomation(cfg);
-          }
-        })
-        .catch(() => {});
-      return () => {
-        cancelled = true;
-      };
-    }, []),
-  );
 
   const listRef = useRef(null);
   const activeCategoryRef = useRef(selectedCategory);
@@ -386,17 +373,9 @@ export function DiscoverScreen({ navigation }) {
     });
   }, [reducedMotion]);
 
-  // Re-tapping the Discover tab scrolls back to the top. The tab
-  // bar emits tabPress before navigating, so isFocused() is only
-  // true on a genuine re-tap, not when arriving from another tab.
-  useEffect(() => {
-    const unsubscribe = navigation.addListener?.('tabPress', event => {
-      if (!event?.defaultPrevented && navigation.isFocused?.()) {
-        scrollToTop();
-      }
-    });
-    return unsubscribe;
-  }, [navigation, scrollToTop]);
+  // Re-tapping the Discover tab scrolls back to the top
+  // (deferred past tabPress dispatch, WS78).
+  useTabRetapScroll(navigation, scrollToTop);
 
   const hasFilter =
     selectedTone !== 'all' ||
@@ -546,7 +525,9 @@ export function DiscoverScreen({ navigation }) {
             >
               <RefreshCw size={14} color={theme.colors.primary} />
               <AppText variant="caption" style={{ marginLeft: 8, flex: 1 }}>
-                {automation?.enabled
+                {automationSync?.loadError
+                  ? 'Auto-rotation settings could not be loaded — saved settings are unchanged'
+                  : automation?.enabled
                   ? `Auto-rotation on — every ${automation.intervalHours}h from ${
                       automation.sourceType === 'category'
                         ? `${automation.category} category`
@@ -769,7 +750,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     // No negative margins: the full 48dp box is the real,
     // unclipped touch region.
-    marginRight: -4,
   },
   pressedDim: {
     opacity: 0.7,

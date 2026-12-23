@@ -153,10 +153,13 @@ function WallpaperCardComponent({
           accessibility label and on Details). No linear-gradient
           library is available, so the scrim is three stacked
           translucent bands that darken towards the bottom.
-          Cumulative alpha at the title is ~72%
-          (1-(1-.28)(1-.32)(1-.42)), which keeps the white title
-          above 4.5:1 even over a pure-white wallpaper; the
-          earlier 12/28/47% stack did not. */}
+          Cumulative alpha is ~72% (1-(1-.28)(1-.32)(1-.42))
+          across the WHOLE title bounding box: the darkest band
+          starts at 35% of the footer, above the title top at
+          both 1x font (title top = 50% of footer) and 2x font
+          scaling (title top = 37.5%), so even the weakest point
+          (top of the text) keeps the overlayText token above
+          4.5:1 over a pure-white wallpaper. */}
       <View pointerEvents="none" style={styles.footer}>
         <View style={[styles.scrimBand, styles.scrimTop]} />
         <View style={[styles.scrimBand, styles.scrimMiddle]} />
@@ -222,11 +225,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(9, 11, 16, 0.28)',
   },
   scrimMiddle: {
-    top: '38%',
+    top: '18%',
     backgroundColor: 'rgba(9, 11, 16, 0.32)',
   },
   scrimBottom: {
-    top: '68%',
+    top: '35%',
     backgroundColor: 'rgba(9, 11, 16, 0.42)',
   },
 });

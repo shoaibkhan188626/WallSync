@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   View,
   ScrollView,
@@ -21,6 +21,7 @@ import {
 import { useTheme } from '../../../hooks/useTheme';
 import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
+import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
 import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
@@ -60,18 +61,13 @@ export function FavoritesScreen({ navigation }) {
   const listRef = useRef(null);
 
   // Re-tapping the already-focused Favourites tab scrolls the
-  // grid back to the top.
-  useEffect(() => {
-    const unsubscribe = navigation.addListener?.('tabPress', event => {
-      if (!event?.defaultPrevented && navigation.isFocused?.()) {
-        listRef.current?.scrollToOffset({
-          offset: 0,
-          animated: !reducedMotion,
-        });
-      }
+  // grid back to the top (deferred past tabPress dispatch, WS78).
+  useTabRetapScroll(navigation, () => {
+    listRef.current?.scrollToOffset({
+      offset: 0,
+      animated: !reducedMotion,
     });
-    return unsubscribe;
-  }, [navigation, reducedMotion]);
+  });
 
   const activeCollection = useMemo(
     () => collections.find(col => col.id === selectedCollectionId) || null,

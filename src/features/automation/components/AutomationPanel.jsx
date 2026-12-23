@@ -38,7 +38,7 @@ const SOURCE_OPTIONS = [
   { key: 'category', label: 'Live category' },
 ];
 
-function ChipRow({ options, selectedKey, onSelect, theme }) {
+function ChipRow({ options, selectedKey, onSelect, theme, disabled = false }) {
   return (
     <View style={styles.chipRow}>
       {options.map(({ key, label }) => {
@@ -46,10 +46,11 @@ function ChipRow({ options, selectedKey, onSelect, theme }) {
         return (
           <Pressable
             key={String(key)}
+            disabled={disabled}
             onPress={() => onSelect(key)}
             accessibilityRole="button"
             accessibilityLabel={label}
-            accessibilityState={{ selected }}
+            accessibilityState={{ selected, disabled }}
             style={[
               styles.chip,
               {
@@ -73,7 +74,7 @@ function ChipRow({ options, selectedKey, onSelect, theme }) {
   );
 }
 
-function HourStepper({ label, hour, onChange, theme }) {
+function HourStepper({ label, hour, onChange, theme, disabled = false }) {
   const step = delta => onChange((hour + delta + 24) % 24);
   return (
     <View style={styles.hourStepper}>
@@ -81,6 +82,8 @@ function HourStepper({ label, hour, onChange, theme }) {
         {label}
       </AppText>
       <Pressable
+        disabled={disabled}
+        accessibilityState={{ disabled }}
         onPress={() => step(-1)}
         accessibilityRole="button"
         accessibilityLabel={`${label} one hour earlier`}
@@ -92,6 +95,8 @@ function HourStepper({ label, hour, onChange, theme }) {
         {formatHourLabel(hour)}
       </AppText>
       <Pressable
+        disabled={disabled}
+        accessibilityState={{ disabled }}
         onPress={() => step(1)}
         accessibilityRole="button"
         accessibilityLabel={`${label} one hour later`}
@@ -107,6 +112,9 @@ function AutomationPanelControls() {
   const { theme } = useTheme();
   const {
     config,
+    loaded,
+    loadError,
+    categorySnapshotStatus,
     message,
     status,
     rotating,
@@ -117,6 +125,9 @@ function AutomationPanelControls() {
     handleRotateNow,
   } = useAutomationSync();
 
+  // WS76: no control may persist anything before hydration, and
+  // a failed read keeps controls disabled with an explicit error.
+  const controlsDisabled = !loaded;
   const lastRunText = status?.lastRunAt
     ? `Last rotation: ${new Date(status.lastRunAt).toLocaleString()}`
     : 'No rotation has run yet.';
@@ -133,6 +144,7 @@ function AutomationPanelControls() {
           </AppText>
         </View>
         <Switch
+          disabled={controlsDisabled}
           value={config.enabled}
           onValueChange={enabled => applyConfig({ ...config, enabled })}
           accessibilityLabel="Enable auto-rotation"
@@ -142,6 +154,7 @@ function AutomationPanelControls() {
       <Divider spacing="md" />
       <AppText variant="label">TARGET</AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={TARGET_OPTIONS}
         selectedKey={config.target}
@@ -152,6 +165,7 @@ function AutomationPanelControls() {
         EVERY
       </AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={AUTOMATION_INTERVALS_HOURS.map(h => ({ key: h, label: `${h}h` }))}
         selectedKey={config.intervalHours}
@@ -162,6 +176,7 @@ function AutomationPanelControls() {
         SOURCE
       </AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={SOURCE_OPTIONS}
         selectedKey={config.sourceType}
@@ -175,6 +190,7 @@ function AutomationPanelControls() {
           </AppText>
         ) : (
           <ChipRow
+            disabled={controlsDisabled}
             theme={theme}
             options={collections.map(c => ({ key: c.id, label: c.name }))}
             selectedKey={config.collectionId}
@@ -184,6 +200,7 @@ function AutomationPanelControls() {
 
       {config.sourceType === 'category' && (
         <ChipRow
+          disabled={controlsDisabled}
           theme={theme}
           options={WALLPAPER_CATEGORIES.map(c => ({ key: c.id, label: c.label }))}
           selectedKey={config.category}
@@ -195,6 +212,7 @@ function AutomationPanelControls() {
         PROVIDER
       </AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={WALLPAPER_PROVIDERS.map(p => ({ key: p.id, label: p.label }))}
         selectedKey={config.provider}
@@ -229,6 +247,7 @@ function AutomationPanelControls() {
         MODE
       </AppText>
       <ChipRow
+        disabled={controlsDisabled}
         theme={theme}
         options={AUTOMATION_MODE_OPTIONS}
         selectedKey={config.mode}
@@ -254,6 +273,7 @@ function AutomationPanelControls() {
           </AppText>
         </View>
         <Switch
+          disabled={controlsDisabled}
           value={config.timeAware}
           onValueChange={timeAware => applyConfig({ ...config, timeAware })}
           accessibilityLabel="Time-aware rotation"
@@ -262,12 +282,14 @@ function AutomationPanelControls() {
       {config.timeAware && (
         <View style={{ marginTop: theme.spacing.sm }}>
           <HourStepper
+            disabled={controlsDisabled}
             theme={theme}
             label="Night starts"
             hour={config.nightStartHour}
             onChange={nightStartHour => applyConfig({ ...config, nightStartHour })}
           />
           <HourStepper
+            disabled={controlsDisabled}
             theme={theme}
             label="Night ends"
             hour={config.nightEndHour}
@@ -284,6 +306,7 @@ function AutomationPanelControls() {
           </AppText>
         </View>
         <Switch
+          disabled={controlsDisabled}
           value={config.pauseOnBatterySaver}
           onValueChange={pauseOnBatterySaver =>
             applyConfig({ ...config, pauseOnBatterySaver })
@@ -299,6 +322,7 @@ function AutomationPanelControls() {
           Wi-Fi only (unmetered network)
         </AppText>
         <Switch
+          disabled={controlsDisabled}
           value={config.wifiOnly}
           onValueChange={wifiOnly => applyConfig({ ...config, wifiOnly })}
           accessibilityLabel="Wi-Fi only"
@@ -310,6 +334,7 @@ function AutomationPanelControls() {
           Only while charging
         </AppText>
         <Switch
+          disabled={controlsDisabled}
           value={config.chargingOnly}
           onValueChange={chargingOnly => applyConfig({ ...config, chargingOnly })}
           accessibilityLabel="Only while charging"
@@ -317,6 +342,7 @@ function AutomationPanelControls() {
       </View>
 
       <AppButton
+        disabled={controlsDisabled}
         title={rotating ? 'Queuing…' : 'Rotate Now'}
         variant="glass"
         loading={rotating}
@@ -325,6 +351,22 @@ function AutomationPanelControls() {
         style={{ marginTop: theme.spacing.md }}
       />
 
+      {controlsDisabled && (
+        <AppText variant="caption" color="danger" style={{ marginTop: theme.spacing.sm }}>
+          {loadError ||
+            'Loading auto-rotation settings…'}
+        </AppText>
+      )}
+      {loaded &&
+        config.enabled &&
+        config.sourceType === 'category' &&
+        categorySnapshotStatus === 'failed' && (
+          <AppText variant="caption" color="danger" style={{ marginTop: theme.spacing.sm }}>
+            Could not load category wallpapers — keeping the previous
+            rotation list. It will retry when the app returns to the
+            foreground.
+          </AppText>
+        )}
       {Boolean(message) && (
         <AppText variant="caption" color="textSecondary" style={{ marginTop: theme.spacing.sm }}>
           {message}

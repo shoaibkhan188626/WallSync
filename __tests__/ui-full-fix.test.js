@@ -66,10 +66,38 @@ test('details top bar slim, actions in bottom sheet', () => {
   }
 });
 
+test('WS74/75/77: reduced-motion nav, provider config, 48dp licence, dismiss margins', () => {
+  const nav = read('src/app/navigation/RootNavigator.jsx');
+  expect(nav).toContain('useReducedMotion');
+  expect(nav).toContain("reducedMotion ? 'none' : 'fade'");
+  expect(nav).toContain("reducedMotion ? 'none' : 'slide_from_right'");
+  expect(nav).toContain("reducedMotion ? 'none' : 'slide_from_bottom'");
+  for (const screen of [
+    'src/features/settings/screens/SettingsScreen.jsx',
+    'src/features/discover/screens/DiscoverScreen.jsx',
+  ]) {
+    const src = read(screen);
+    expect(src).toContain('AutomationSyncContext');
+    expect(src).not.toContain('loadAutomation');
+  }
+  expect(read('src/features/vault/components/VaultPanel.jsx')).not.toContain(
+    'syncAutomation',
+  );
+  const detailsStyles = read(
+    'src/features/wallpaper-details/components/detailsStyles.js',
+  );
+  expect(detailsStyles).toMatch(/licenceItem:\s*\{[^}]*minHeight: 48/);
+  const discover = read('src/features/discover/screens/DiscoverScreen.jsx');
+  expect(discover).not.toContain('marginRight: -');
+  expect(discover).not.toContain('marginLeft: -');
+  expect(discover).not.toContain('marginTop: -');
+  expect(discover).not.toContain('marginBottom: -');
+});
+
 // --- Behavioural tests (WS67): render real components and drive
 // interactions instead of only asserting source text. ---
 import React from 'react';
-import { AccessibilityInfo, Modal, ScrollView } from 'react-native';
+import { AccessibilityInfo, Modal, ScrollView, StyleSheet } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 import { ThemeProvider } from '../src/app/providers/ThemeProvider';
 import { createTheme } from '../src/theme';
@@ -78,6 +106,7 @@ import { AppText } from '../src/components/ui/AppText';
 import { WallpaperCard } from '../src/components/ui/WallpaperCard';
 import { ApplySheet } from '../src/features/wallpaper-details/components/ApplySheet';
 import { SettingsScreen } from '../src/features/settings/screens/SettingsScreen';
+import { AutomationSyncContext } from '../src/features/automation/AutomationSyncContext';
 
 const mockVaultMounts = { mounts: 0, unmounts: 0 };
 jest.mock('react-native-safe-area-context', () => ({
@@ -109,14 +138,6 @@ jest.mock('../src/features/vault/components/VaultPanel', () => {
     },
   };
 });
-jest.mock('../src/services/automationService', () => ({
-  loadAutomation: jest.fn(async () => ({
-    enabled: true,
-    intervalHours: 6,
-    sourceType: 'favourites',
-    target: 'both',
-  })),
-}));
 
 const renderWithTheme = async element => {
   let renderer;
@@ -128,8 +149,13 @@ const renderWithTheme = async element => {
   return renderer;
 };
 
-const flattenStyle = style =>
-  (Array.isArray(style) ? style.flat(Infinity) : [style]).filter(Boolean);
+// StyleSheet.flatten resolves registered style IDs (scrim bands)
+// as well as inline objects; without it only inline styles (the
+// favourite button) were visible to assertions.
+const flattenStyle = style => {
+  const flat = StyleSheet.flatten(style);
+  return flat ? [flat] : [];
+};
 
 describe('behaviour: targets, scrim, font cap', () => {
   test('medium AppButton is a 48dp target and presses', async () => {
@@ -147,7 +173,7 @@ describe('behaviour: targets, scrim, font cap', () => {
     await ReactTestRenderer.act(async () => renderer.unmount());
   });
 
-  test('card title scrim keeps white text >=4.5:1 over a white wallpaper', async () => {
+  test('WS73 card scrim backs whole title >=4.5:1 at 1x and 2x font', async () => {
     const onToggleFavorite = jest.fn();
     const renderer = await renderWithTheme(
       <WallpaperCard
@@ -165,24 +191,73 @@ describe('behaviour: targets, scrim, font cap', () => {
         onToggleFavorite={onToggleFavorite}
       />,
     );
-    const alphas = renderer.root
+    // Scrim elements ONLY: absolutely-positioned bands. The
+    // favourite button (same rgba, not absolute) must not inflate
+    // the backing calculation (previous false positive).
+    const bands = renderer.root
       .findAll(node => node.props?.style)
       .flatMap(node => flattenStyle(node.props.style))
-      .map(style => style.backgroundColor)
-      .filter(c => typeof c === 'string')
-      .filter(c => c.startsWith('rgba(9, 11, 16,'))
-      .map(c => parseFloat(c.split(',')[3]));
-    expect(alphas.length).toBeGreaterThanOrEqual(3);
-    const cumulative = 1 - alphas.reduce((acc, a) => acc * (1 - a), 1);
-    // 65-70%+ backing at the title (WS63).
-    expect(cumulative).toBeGreaterThanOrEqual(0.65);
-    const bg = [9, 11, 16].map(c => 255 * (1 - cumulative) + c * cumulative);
-    const lin = bg.map(v => {
-      const s = v / 255;
-      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    });
-    const bgLum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-    expect(1.05 / (bgLum + 0.05)).toBeGreaterThanOrEqual(4.5);
+      .filter(
+        style =>
+          style.position === 'absolute' &&
+          typeof style.backgroundColor === 'string' &&
+          style.backgroundColor.startsWith('rgba(9, 11, 16,'),
+      )
+      .map(style => ({
+        top:
+          typeof style.top === 'string'
+            ? parseFloat(style.top) / 100
+            : style.top || 0,
+        alpha: parseFloat(style.backgroundColor.split(',')[3]),
+      }))
+      // Composite + host nodes duplicate each band; dedupe.
+      .filter(
+        (band, index, all) =>
+          all.findIndex(b => b.top === band.top && b.alpha === band.alpha) ===
+          index,
+      );
+    expect(bands).toHaveLength(3);
+
+    // Actual overlayText token, not assumed pure white.
+    const token = colors.dark.overlayText;
+    expect(token).toBe('#F4F5F8');
+    const titleNode = renderer.root
+      .findAll(node => node.props?.children === 'Bright')
+      .find(node => flattenStyle(node.props.style).some(st => st.color));
+    expect(
+      flattenStyle(titleNode.props.style).some(st => st.color === token),
+    ).toBe(true);
+
+    const rgbLuminance = rgb => {
+      const lin = rgb.map(v => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    };
+    // Footer geometry (WallpaperCard styles): paddingTop 30,
+    // paddingBottom 10, caption lineHeight 20 at 1x. The weakest
+    // point of the title is its top edge (bands darken downward),
+    // at 50% of the footer at 1x and 37.5% at 2x font scaling.
+    for (const scale of [1, 2]) {
+      const footerHeight = 30 + 10 + 20 * scale;
+      const titleTop = 30 / footerHeight;
+      const titleBottom = (30 + 20 * scale) / footerHeight;
+      for (const y of [titleTop, titleBottom]) {
+        const cumulative =
+          1 -
+          bands
+            .filter(band => band.top <= y)
+            .reduce((acc, band) => acc * (1 - band.alpha), 1);
+        expect(cumulative).toBeGreaterThanOrEqual(0.65);
+        const bg = [9, 11, 16].map(
+          c => 255 * (1 - cumulative) + c * cumulative,
+        );
+        const ratio =
+          (luminance(token) + 0.05) / (rgbLuminance(bg) + 0.05);
+        expect(ratio).toBeGreaterThanOrEqual(4.5);
+      }
+    }
 
     const heart = renderer.root.findByProps({
       accessibilityLabel: 'Add to favourites',
@@ -230,7 +305,7 @@ describe('behaviour: reduced motion + settings', () => {
     await ReactTestRenderer.act(async () => renderer.unmount());
   });
 
-  test('settings: vault stays mounted collapsed, summary shows progress, tab re-tap scrolls', async () => {
+  test('settings: live provider summary, vault TalkBack progress, deterministic re-tap', async () => {
     setReducedMotion(true);
     mockVaultMounts.mounts = 0;
     mockVaultMounts.unmounts = 0;
@@ -243,16 +318,39 @@ describe('behaviour: reduced motion + settings', () => {
         return () => {};
       },
     };
-    const renderer = await renderWithTheme(
-      <SettingsScreen navigation={navigation} />,
+    const syncValue = intervalHours => ({
+      loaded: true,
+      loadError: '',
+      config: {
+        enabled: true,
+        intervalHours,
+        sourceType: 'favourites',
+        target: 'both',
+      },
+    });
+    const tree = intervalHours => (
+      <ThemeProvider>
+        <AutomationSyncContext.Provider value={syncValue(intervalHours)}>
+          <SettingsScreen navigation={navigation} />
+        </AutomationSyncContext.Provider>
+      </ThemeProvider>
     );
-    await ReactTestRenderer.act(async () => {});
-
-    // Auto-rotation status visible in summary (dismissed-card case).
-    const texts = renderer.root
-      .findAll(node => typeof node.props?.children === 'string')
-      .map(node => node.props.children);
-    expect(texts.some(t => t.startsWith('On — every 6h'))).toBe(true);
+    let renderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(tree(6));
+    });
+    const texts = () =>
+      renderer.root
+        .findAll(node => typeof node.props?.children === 'string')
+        .map(node => node.props.children);
+    // Summary from provider config (WS75), no storage read.
+    expect(texts().some(t => t.startsWith('On — every 6h'))).toBe(true);
+    // Live update while editing: config change re-renders summary
+    // without any expand/collapse reload.
+    await ReactTestRenderer.act(async () => {
+      renderer.update(tree(12));
+    });
+    expect(texts().some(t => t.startsWith('On — every 12h'))).toBe(true);
 
     const pressSection = async label => {
       const node = renderer.root
@@ -263,29 +361,44 @@ describe('behaviour: reduced motion + settings', () => {
     await pressSection('Offline Vault');
     expect(mockVaultMounts.mounts).toBe(1);
     await pressSection('Offline Vault');
-    // Collapsed: still mounted, progress in the summary (WS68).
+    // Collapsed: still mounted, progress in summary (WS68) and in
+    // the TalkBack accessibility value (WS79).
     expect(mockVaultMounts.unmounts).toBe(0);
-    const textsAfter = renderer.root
-      .findAll(node => typeof node.props?.children === 'string')
-      .map(node => node.props.children);
-    expect(textsAfter).toContain('Downloading 1/3…');
+    expect(texts()).toContain('Downloading 1/3…');
+    const vaultHeader = renderer.root
+      .findAllByProps({ accessibilityLabel: 'Offline Vault' })
+      .find(n => n.props.onPress);
+    expect(vaultHeader.props.accessibilityValue).toEqual({
+      text: 'Downloading 1/3…',
+    });
+    expect(vaultHeader.props.accessibilityState).toEqual({
+      expanded: false,
+    });
 
-    const scrollView = renderer.root.findByType(ScrollView);
-    const scrollTo = jest.fn();
-    if (scrollView.instance) {
-      scrollView.instance.scrollTo = scrollTo;
-    }
-    await ReactTestRenderer.act(async () => {
-      tabPressHandler({ defaultPrevented: false });
-    });
-    if (scrollView.instance) {
-      expect(scrollTo).toHaveBeenCalledWith({ y: 0, animated: false });
-    }
-    // Cancelled tabPress must not scroll (WS70).
+    // Deterministic re-tap (WS78): unconditional assertion via
+    // ScrollView prototype, flushed past the deferred dispatch.
+    expect(typeof ScrollView.prototype.scrollTo).toBe('function');
+    const scrollTo = jest
+      .spyOn(ScrollView.prototype, 'scrollTo')
+      .mockImplementation(() => {});
+    const flushDispatch = async () => {
+      await ReactTestRenderer.act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+    tabPressHandler({ defaultPrevented: false });
+    await flushDispatch();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(scrollTo).toHaveBeenCalledWith({ y: 0, animated: false });
+
+    // Cancellation by a LATER listener during dispatch must win:
+    // defaultPrevented is set after our handler returns.
     scrollTo.mockClear();
-    await ReactTestRenderer.act(async () => {
-      tabPressHandler({ defaultPrevented: true });
-    });
+    const lateCancelled = { defaultPrevented: false };
+    tabPressHandler(lateCancelled);
+    lateCancelled.defaultPrevented = true;
+    await flushDispatch();
     expect(scrollTo).not.toHaveBeenCalled();
 
     await ReactTestRenderer.act(async () => renderer.unmount());

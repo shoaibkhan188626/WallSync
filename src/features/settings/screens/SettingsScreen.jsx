@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { View, Pressable, StyleSheet } from 'react-native';
 import {
   Moon,
@@ -12,7 +12,8 @@ import {
 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useReducedMotion } from '../../../hooks/useReducedMotion';
-import { loadAutomation } from '../../../services/automationService';
+import { AutomationSyncContext } from '../../automation/AutomationSyncContext';
+import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import { AutomationPanel } from '../../automation/components/AutomationPanel';
 import { HistoryPanel } from '../../history/components/HistoryPanel';
 import { VaultPanel } from '../../vault/components/VaultPanel';
@@ -65,6 +66,7 @@ function CollapsibleSection({
           onPress={onToggle}
           accessibilityRole="button"
           accessibilityLabel={title}
+          accessibilityValue={{ text: summary }}
           accessibilityHint={
             expanded ? 'Double tap to collapse' : 'Double tap to expand'
           }
@@ -105,42 +107,28 @@ export function SettingsScreen({ navigation }) {
   const reducedMotion = useReducedMotion();
   const [automationExpanded, setAutomationExpanded] = useState(false);
   const [vaultExpanded, setVaultExpanded] = useState(false);
-  const [automation, setAutomation] = useState(null);
   const [vaultStatus, setVaultStatus] = useState(null);
   const scrollRef = useRef(null);
 
   // Auto-rotation status stays visible here even after the
-  // Discover card is dismissed: the section summary carries the
-  // live on/off state.
-  useEffect(() => {
-    let cancelled = false;
-    loadAutomation()
-      .then(cfg => {
-        if (!cancelled) {
-          setAutomation(cfg);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [automationExpanded]);
+  // Discover card is dismissed. It consumes the provider's live
+  // config (WS75) — no duplicate storage read, and the summary
+  // updates while editing inside the expanded section.
+  const automationSync = useContext(AutomationSyncContext);
+  const automation = automationSync?.loaded ? automationSync.config : null;
 
   // Re-tapping the already-focused Settings tab scrolls back to
-  // the top, like the grid tabs.
-  useEffect(() => {
-    const unsubscribe = navigation.addListener?.('tabPress', event => {
-      if (!event?.defaultPrevented && navigation.isFocused?.()) {
-        scrollRef.current?.scrollTo({
-          y: 0,
-          animated: !reducedMotion,
-        });
-      }
+  // the top, like the grid tabs (deferred past tabPress dispatch).
+  useTabRetapScroll(navigation, () => {
+    scrollRef.current?.scrollTo({
+      y: 0,
+      animated: !reducedMotion,
     });
-    return unsubscribe;
-  }, [navigation, reducedMotion]);
+  });
 
-  const automationSummary = automation
+  const automationSummary = automationSync?.loadError
+    ? 'Could not load auto-rotation settings — saved settings are unchanged'
+    : automation
     ? automation.enabled
       ? `On — every ${automation.intervalHours}h from ${
           automation.sourceType === 'category'

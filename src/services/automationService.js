@@ -2,6 +2,7 @@ import { NativeModules, Platform } from 'react-native';
 import {
   isPlainStoredObject,
   readStoredJSON,
+  readStoredJSONResult,
   storage as defaultStorage,
   writeStoredJSON,
 } from './storage';
@@ -33,6 +34,24 @@ export function createAutomationService({
       isPlainStoredObject,
     );
     return normalizeAutomation(stored);
+  }
+
+  // Status-aware load for hydration (WS76): a backend read failure
+  // ('failed') must be explicit so callers never persist the
+  // default config over data they never saw. 'recovered' means a
+  // corrupt payload was quarantined and defaults are safe to use.
+  async function loadAutomationResult() {
+    const result = await readStoredJSONResult(
+      storage,
+      AUTOMATION_STORAGE_KEY,
+      {},
+      isPlainStoredObject,
+    );
+    return {
+      config: normalizeAutomation(result.value),
+      status: result.status,
+      error: result.error || null,
+    };
   }
 
   async function saveAutomation(config) {
@@ -107,7 +126,14 @@ export function createAutomationService({
     }
   }
 
-  return { loadAutomation, saveAutomation, syncAutomation, rotateNow, getAutomationStatus };
+  return {
+    loadAutomation,
+    loadAutomationResult,
+    saveAutomation,
+    syncAutomation,
+    rotateNow,
+    getAutomationStatus,
+  };
 }
 
 const defaultService = createAutomationService({
@@ -118,6 +144,7 @@ const defaultService = createAutomationService({
 });
 
 export const loadAutomation = defaultService.loadAutomation;
+export const loadAutomationResult = defaultService.loadAutomationResult;
 export const saveAutomation = defaultService.saveAutomation;
 export const syncAutomation = defaultService.syncAutomation;
 export const rotateNow = defaultService.rotateNow;

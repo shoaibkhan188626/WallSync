@@ -365,7 +365,6 @@ export function DetailsBottomSheet({
           <View style={styles.infoGrid}>
             <Pressable
               onPress={() => setAttributionVisible(true)}
-              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={`Licence and attribution: ${license.type}`}
               style={({ pressed }) => [

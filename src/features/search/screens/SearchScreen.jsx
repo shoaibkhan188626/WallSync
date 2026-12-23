@@ -12,6 +12,7 @@ import { Search as SearchIcon, WifiOff } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { useFavorites } from '../../../hooks/useFavorites';
+import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import {
   WALLPAPER_CATEGORIES,
   WALLPAPER_PROVIDERS,
@@ -174,18 +175,9 @@ export function SearchScreen({ navigation }) {
   };
 
   // Re-tapping the already-focused Search tab scrolls back to
-  // the top (same behaviour as the ScrollTopFab).
-  useEffect(() => {
-    const unsubscribe = navigation.addListener?.('tabPress', event => {
-      if (!event?.defaultPrevented && navigation.isFocused?.()) {
-        listRef.current?.scrollToOffset({
-          offset: 0,
-          animated: !reducedMotion,
-        });
-      }
-    });
-    return unsubscribe;
-  }, [navigation, reducedMotion]);
+  // the top (same behaviour as the ScrollTopFab; deferred past
+  // tabPress dispatch, WS78).
+  useTabRetapScroll(navigation, scrollToTop);
 
   const { openWallpaperActions, actionSheetProps } =
     useWallpaperActions(navigation);

@@ -192,6 +192,9 @@ export const detailsStyles = StyleSheet.create({
   },
   licenceItem: {
     flex: 1.4,
+    // Real 48dp target (WS77): text height + hitSlop alone was
+    // only ~32dp effective.
+    minHeight: 48,
   },
   infoItemText: {
     flex: 1,
