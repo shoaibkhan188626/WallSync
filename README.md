@@ -23,9 +23,9 @@ and collections on-device.
   Wi-Fi-only/charging constraints, and Rotate Now. WorkManager survives
   reboot, so no `RECEIVE_BOOT_COMPLETED` permission is declared.
 
-> **Release API URL:** injected at build time, never committed:
-> `./gradlew assembleRelease -PWALLSYNC_API_BASE_URL=https://<backend>`
-> (or the `WALLSYNC_API_BASE_URL` environment variable). Gradle writes it to
+> **Release API URL:** defaults to the production backend set in
+> `android/gradle.properties` (`https://wallsync-api.shoaibkhan.workers.dev`);
+> override per build with `-PWALLSYNC_API_BASE_URL=https://<backend>`. Gradle writes it to
 > `src/config/api.generated.js` before bundling and **fails the release
 > build** when it is missing, non-https or still the placeholder, so a
 > release cannot ship pointing at `https://YOUR-WALLSYNC-API.example.com`.

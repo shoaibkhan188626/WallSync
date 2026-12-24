@@ -1,7 +1,7 @@
 // Pure API-base-URL resolution (no React Native imports, unit-tested).
 // The production URL is injected at build time by the Gradle
 // generateWallSyncApiConfig task (see android/app/build.gradle) from
-// -PWALLSYNC_API_BASE_URL or the WALLSYNC_API_BASE_URL env var into
+// android/gradle.properties (override: -PWALLSYNC_API_BASE_URL) into
 // api.generated.js. Release builds fail in Gradle when it is missing,
 // non-https or still the placeholder, so a release can never ship
 // pointing at the placeholder below.

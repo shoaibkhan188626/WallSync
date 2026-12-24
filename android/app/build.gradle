@@ -131,9 +131,9 @@ dependencies {
 
 // ---------------------------------------------------------------------------
 // Production API URL injection + release guard.
-// Supply the deployed backend URL at build time, never in source:
+// Production URL defaults from android/gradle.properties; override at build time:
 //   ./gradlew assembleRelease -PWALLSYNC_API_BASE_URL=https://api.example.org
-// or via the WALLSYNC_API_BASE_URL environment variable. The value is
+// (command-line property wins over gradle.properties). The value is
 // written to src/config/api.generated.js before JS bundling; a release
 // build without a real https URL fails instead of shipping the
 // placeholder from src/config/apiConfig.js.
