@@ -17,6 +17,8 @@ export const WALLPAPER_CATEGORIES = [
   { id: 'travel', label: 'Travel' },
   { id: 'cinematic', label: 'Cinematic' },
   { id: 'abstract', label: 'Abstract' },
+  { id: 'gaming', label: 'Gaming' },
+  { id: 'anime', label: 'Anime' },
 ];
 
 export const WALLPAPER_PROVIDERS = [
@@ -28,6 +30,9 @@ export const WALLPAPER_PROVIDERS = [
   { id: 'artic', label: 'Art Institute' },
   { id: 'inaturalist', label: 'iNaturalist' },
   { id: 'smithsonian', label: 'Smithsonian' },
+  // Shoaib's own AI-generated pack; backend reports it
+  // unavailable until AI_PACK_MANIFEST_URL is configured.
+  { id: 'wallsync-ai', label: 'WallSync AI' },
 ];
 
 // Phase B tone/colour filters (backend /v1/discover + /v1/search

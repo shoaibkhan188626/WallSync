@@ -227,10 +227,10 @@ describe('Phase A attribution', () => {
     expect(bare.licenceUrl).toBeNull();
   });
 
-  test('provider licence list covers all seven providers', () => {
+  test('provider licence list covers all eight providers', () => {
     expect(PROVIDER_LICENCES.map(p => p.id)).toEqual([
       'nasa', 'openverse', 'wikimedia', 'unsplash',
-      'artic', 'inaturalist', 'smithsonian',
+      'artic', 'inaturalist', 'smithsonian', 'wallsync-ai',
     ]);
     for (const provider of PROVIDER_LICENCES) {
       expect(provider.summary.length).toBeGreaterThan(10);

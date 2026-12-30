@@ -54,6 +54,13 @@ export const PROVIDER_LICENCES = [
       'Only CC0 media from Smithsonian Open Access is shown.',
     url: 'https://www.si.edu/openaccess',
   },
+  {
+    id: 'wallsync-ai',
+    label: 'WallSync AI',
+    summary:
+      'Original AI-generated artwork created for WallSync. No third-party characters or franchises; free to use as your wallpaper.',
+    url: 'https://github.com/shoaibkhan188626/WallSync',
+  },
 ];
 
 const PROVIDER_LABELS = Object.fromEntries(
