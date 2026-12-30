@@ -72,8 +72,10 @@ describe('distributeMasonryColumns', () => {
     expect(columns).toHaveLength(2);
     const placed = columns.flat();
     expect(placed).toHaveLength(12);
-    // Column heights are close: difference under one tall card.
-    expect(Math.abs(heights[0] - heights[1])).toBeLessThan(2.1);
+    // Optimal partition: segment ends near-flush, no
+    // card-height blank gap under the shorter column.
+    expect(Math.abs(heights[0] - heights[1])).toBeLessThan(0.35);
+    expect(columns[0][0].index).toBe(0);
     columns.forEach(column => {
       const indices = column.map(entry => entry.index);
       expect(indices).toEqual([...indices].sort((a, b) => a - b));

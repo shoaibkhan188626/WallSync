@@ -13,8 +13,8 @@
 // Card aspect ratio is width / height. Portrait wallpapers live
 // around 0.45–0.75; the clamp keeps cards wallpaper-shaped (no
 // extreme crops) while still giving visible height variation.
-export const MASONRY_MIN_ASPECT = 0.5;
-export const MASONRY_MAX_ASPECT = 0.92;
+export const MASONRY_MIN_ASPECT = 0.55;
+export const MASONRY_MAX_ASPECT = 0.88;
 // Items per virtualized segment. 12 cards ≈ 3 phone screens of
 // masonry per segment — small enough to virtualize meaningfully,
 // large enough that column balancing looks natural.
@@ -25,7 +25,7 @@ export const MASONRY_COLUMNS = 2;
 const GAP_UNITS = 0.07;
 // Deterministic aspects for items without known dimensions
 // (e.g. NASA): varied, stable per id, never extreme.
-const UNKNOWN_ASPECTS = [0.55, 0.62, 0.7, 0.78, 0.86];
+const UNKNOWN_ASPECTS = [0.58, 0.64, 0.7, 0.76, 0.82];
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -53,7 +53,7 @@ export function masonryAspectRatio(wallpaper) {
   const height = Number(wallpaper?.metadata?.height) || 0;
   const hash = hashWallpaperId(wallpaper?.id);
   if (width > 0 && height > 0) {
-    const factor = 0.82 + (hash % 41) / 100; // 0.82 .. 1.22
+    const factor = 0.9 + (hash % 21) / 100; // 0.90 .. 1.10
     return clamp(
       (width / height) * factor,
       MASONRY_MIN_ASPECT,
@@ -74,10 +74,48 @@ export function distributeMasonryColumns(
   items,
   { startIndex = 0, columns = MASONRY_COLUMNS } = {},
 ) {
+  const list = items || [];
+  const entries = list.map((item, offset) => {
+    const aspectRatio = masonryAspectRatio(item);
+    return {
+      item,
+      index: startIndex + offset,
+      aspectRatio,
+      height: 1 / aspectRatio + GAP_UNITS,
+    };
+  });
   const columnEntries = Array.from({ length: columns }, () => []);
   const columnHeights = Array.from({ length: columns }, () => 0);
-  (items || []).forEach((item, offset) => {
-    const aspectRatio = masonryAspectRatio(item);
+  if (columns === 2 && entries.length > 1 && entries.length <= 20) {
+    // Optimal partition (2^n subsets, n<=20): greedy left a
+    // card-height blank at every segment end — the shorter
+    // column simply stopped while its neighbour ran on, which
+    // read as random black gaps mid-feed. Choosing the subset
+    // minimising |h0-h1| keeps within-column order and makes
+    // segment ends near-flush. First item anchors column 0 so
+    // the feed's lead card stays top-left.
+    const total = entries.reduce((sum, e) => sum + e.height, 0);
+    let bestMask = 1;
+    let bestDiff = Infinity;
+    for (let mask = 1; mask < 1 << entries.length; mask += 2) {
+      let h0 = 0;
+      for (let i = 0; i < entries.length; i += 1) {
+        if (mask & (1 << i)) h0 += entries[i].height;
+      }
+      const diff = Math.abs(total - 2 * h0);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestMask = mask;
+      }
+    }
+    entries.forEach((entry, i) => {
+      const target = bestMask & (1 << i) ? 0 : 1;
+      columnEntries[target].push(entry);
+      columnHeights[target] += entry.height;
+    });
+    return { columns: columnEntries, heights: columnHeights };
+  }
+  entries.forEach(entry => {
     let target = 0;
     for (let c = 1; c < columns; c += 1) {
       if (
@@ -88,12 +126,8 @@ export function distributeMasonryColumns(
         target = c;
       }
     }
-    columnEntries[target].push({
-      item,
-      index: startIndex + offset,
-      aspectRatio,
-    });
-    columnHeights[target] += 1 / aspectRatio + GAP_UNITS;
+    columnEntries[target].push(entry);
+    columnHeights[target] += entry.height;
   });
   return { columns: columnEntries, heights: columnHeights };
 }

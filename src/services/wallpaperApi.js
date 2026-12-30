@@ -446,8 +446,14 @@ async function fetchFeed({
         ? 'You are seeing saved results from earlier because some sources did not respond, so some wallpapers may be missing. Try again to load everything.'
         : partialEmpty
         ? 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
-        : partial && items.length > 0
-        ? 'Some sources are unavailable right now, so results may be incomplete.'
+        : partial &&
+          items.length > 0 &&
+          items.length < (response.meta?.pageSize || 20)
+        ? // Full page in hand: a cut/failed straggler provider
+          // (Openverse anonymous 429 is permanent until keys are
+          // set) is not a user-visible incompleteness. The
+          // banner only earns its place on a short page.
+          'Some sources are unavailable right now, so results may be incomplete.'
         : undefined,
     };
   } catch (error) {
@@ -707,7 +713,7 @@ export async function fetchPhotographerWallpapers({
         ? 'You are seeing saved results from earlier because some sources did not respond, so some wallpapers may be missing. Try again to load everything.'
         : partialEmpty
         ? 'Some wallpaper sources did not respond, so this may not be an empty result — please retry.'
-        : classified.partial
+        : classified.partial && feed.items.length < (feed.pageSize || 20)
         ? 'Some sources are unavailable right now, so results may be incomplete.'
         : null,
     };
