@@ -66,7 +66,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [fullFailed, setFullFailed] = useState(false);
   const [previewLoaded, setPreviewLoaded] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
-  const [hudVisible, setHudVisible] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
   // Phase D: 'off' | 'lock' | 'home' preview overlay. Purely visual;
   // never feeds apply/download/crop state.
   const [previewMode, setPreviewMode] = useState('off');
@@ -78,7 +78,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const contentFadeAnim = useRef(new Animated.Value(1)).current;
   const heartScaleAnim = useRef(new Animated.Value(0.6)).current;
   const heartOpacityAnim = useRef(new Animated.Value(0)).current;
-  const hudOpacity = useRef(new Animated.Value(0)).current;
+  const hudOpacity = useRef(new Animated.Value(1)).current;
 
   const toggleHud = () => {
     setHudVisible(prev => {
@@ -94,6 +94,19 @@ export function WallpaperDetailsScreen({ route, navigation }) {
       }
       return next;
     });
+  };
+
+  const hideHud = () => {
+    setHudVisible(false);
+    if (reducedMotion) {
+      hudOpacity.setValue(0);
+    } else {
+      Animated.timing(hudOpacity, {
+        toValue: 0,
+        duration: 210,
+        useNativeDriver: true,
+      }).start();
+    }
   };
 
   const triggerHeartBurst = () => {
@@ -198,7 +211,8 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     setCropZoom(1);
     setPreviewMode('off');
     resetSheets();
-    // Keep HUD hidden across swipes; tap toggles it back on.
+    hideHud();
+    // Swipe hides the HUD; tap toggles it back on.
     zoom.resetGesture();
   };
 
