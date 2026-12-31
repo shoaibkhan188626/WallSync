@@ -5,28 +5,23 @@ import {
   Pressable,
   Animated,
   ActivityIndicator,
+  StyleSheet,
 } from 'react-native';
 import {
-  Wallpaper,
-  ShieldCheck,
-  Maximize2,
+  Heart,
   Download,
-  SlidersHorizontal,
-  Info,
   Share2,
+  Pencil,
+  Eye,
+  Info,
   FolderPlus,
   RotateCcw,
-  Eye,
+  ShieldCheck,
   Home,
   Lock,
   Check,
 } from 'lucide-react-native';
-import {
-  GlassCard,
-  AppButton,
-  AppText,
-  Divider,
-} from '../../../components';
+import { AppText, Divider } from '../../../components';
 import { PhotographerLink } from '../../photographer/components/PhotographerLink';
 import { SimilarWallpapersRail } from './SimilarWallpapersRail';
 import { describeEdits, hasEdits } from '../../../utils/customization';
@@ -34,17 +29,19 @@ import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { nextPreviewMode } from '../../../utils/lockPreview';
 import { detailsStyles as styles } from './detailsStyles';
 
-// Labelled secondary action chip (>=48dp target). These actions
-// used to be icon-only buttons in the top bar.
-function SheetActionChip({
-  icon,
-  label,
-  accessibilityLabel,
-  accessibilityState,
-  onPress,
-  disabled = false,
-  theme,
-}) {
+// Adaptive tint: wallpaper dominant colour, darkened, translucent so
+// the wallpaper glows through the sheet like the concept.
+function tint(hex, alpha) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return `rgba(18, 18, 22, ${alpha})`;
+  const n = parseInt(m[1], 16);
+  const r = Math.round(((n >> 16) & 255) * 0.55);
+  const g = Math.round(((n >> 8) & 255) * 0.55);
+  const b = Math.round((n & 255) * 0.6);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function RoundAction({ icon, label, onPress, disabled, accessibilityLabel, accessibilityState }) {
   return (
     <Pressable
       onPress={onPress}
@@ -52,30 +49,43 @@ function SheetActionChip({
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel || label}
       accessibilityState={accessibilityState}
-      style={({ pressed }) => [
-        styles.sheetActionChip,
-        {
-          backgroundColor: theme.colors.glass,
-          borderColor: theme.colors.glassBorder,
-        },
-        pressed && styles.pressedDim,
-        disabled && styles.pressedDim,
-      ]}
+      style={({ pressed }) => [local.roundWrap, pressed && styles.pressedDim, disabled && styles.pressedDim]}
     >
-      {icon}
-      <AppText variant="label" style={styles.sheetActionChipText}>
+      <View style={local.roundCircle}>{icon}</View>
+      <AppText variant="label" color="#FFFFFF" style={local.roundLabel} numberOfLines={1}>
         {label}
       </AppText>
     </Pressable>
   );
 }
 
-/** Compact bottom sheet: provider/dimensions/HD state, title,
- * photographer, Apply/Download/Customize, the secondary actions
- * moved from the top bar (preview/info/share/collection/reset
- * zoom), licence line and the similar rail. While a lock/home
- * preview is showing the sheet hides and only the floating
- * preview chip remains, so preview can always be cycled/exited. */
+function SmallChip({ icon, label, onPress, disabled, accessibilityLabel, accessibilityState }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel || label}
+      accessibilityState={accessibilityState}
+      style={({ pressed }) => [local.smallChip, pressed && styles.pressedDim, disabled && styles.pressedDim]}
+    >
+      {icon}
+      <AppText variant="label" color="#FFFFFF" style={{ marginLeft: 6 }} numberOfLines={1}>
+        {label}
+      </AppText>
+    </Pressable>
+  );
+}
+
+/**
+ * Ditto of the concept: full wallpaper, minimal adaptive-tint sheet
+ * attached to the bottom, drag handle, title + HD, subtitle,
+ * dimensions, four round actions (Favourite/Download/Share/Edit),
+ * big emerald Apply. Remaining functionality (preview/info/
+ * collection/reset/licence/similar) lives below in the same sheet
+ * scroll, so nothing is lost. Swipe hides, tap shows (HUD logic in
+ * the screen); preview mode keeps its floating chips.
+ */
 export function DetailsBottomSheet({
   hudVisible,
   previewMode,
@@ -90,10 +100,10 @@ export function DetailsBottomSheet({
   openPhotographer,
   applying,
   downloading,
-  primaryIconColor,
   setApplySheetVisible,
   handleDownload,
-  setStudioVisible,
+  onEditInSystem,
+  editing,
   edits,
   license,
   setAttributionVisible,
@@ -112,17 +122,18 @@ export function DetailsBottomSheet({
   sharing,
   setPickerVisible,
 }) {
-  const overlayText = theme.colors.overlayText;
+  const overlayText = theme.colors.overlayText || '#FFFFFF';
   const hdLoaded = hdBadge.state === 'loaded';
-  const hdPillTextColor = hdLoaded
-    ? theme.colors.onPrimary ?? '#090B10'
-    : theme.colors.textSecondary;
+  const liked = isFavorite(wallpaper.id);
   const previewLabel =
     previewMode === 'off'
       ? 'Show lock screen preview'
       : previewMode === 'lock'
         ? 'Show home screen preview'
         : 'Hide screen preview';
+  const subtitle = [metadata.category, source.provider]
+    .filter(Boolean)
+    .join(' \u2022 ');
 
   return (
     <Animated.View
@@ -152,14 +163,8 @@ export function DetailsBottomSheet({
             ) : (
               <Home size={16} color={overlayText} />
             )}
-            <AppText
-              variant="label"
-              color={overlayText}
-              style={styles.sheetActionChipText}
-            >
-              {previewMode === 'lock'
-                ? 'Show home preview'
-                : 'Exit preview'}
+            <AppText variant="label" color={overlayText} style={styles.sheetActionChipText}>
+              {previewMode === 'lock' ? 'Show home preview' : 'Exit preview'}
             </AppText>
           </Pressable>
           <Pressable
@@ -174,270 +179,299 @@ export function DetailsBottomSheet({
             ]}
           >
             <Home size={16} color={overlayText} />
-            <AppText
-              variant="label"
-              color={overlayText}
-              style={styles.sheetActionChipText}
-            >
+            <AppText variant="label" color={overlayText} style={styles.sheetActionChipText}>
               Preview in system
             </AppText>
           </Pressable>
         </View>
       ) : (
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        // Compact sheet: capped well under half the screen so the
-        // wallpaper dominates; on short screens the sheet scrolls
-        // within the cap instead of covering the image.
-        style={{ maxHeight: screenHeight * 0.64 }}
-        contentContainerStyle={[
-          styles.sheetScroll,
-          {
-            paddingBottom: insets.bottom + theme.spacing.sm,
-            paddingHorizontal: theme.spacing.sm,
-          },
-        ]}
-      >
-        <GlassCard
-          variant="surface"
-          padding={14}
-          radius="xl"
-          elevated
-          testID="details-sheet"
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          style={{ maxHeight: screenHeight * 0.72 }}
+          contentContainerStyle={{ paddingBottom: 0 }}
         >
-          <View style={styles.providerRow}>
-            <AppText
-              variant="label"
-              color="primary"
-              numberOfLines={1}
-              style={{ letterSpacing: 1.1, flexShrink: 1 }}
-            >
-              {source.provider.toUpperCase()}
-            </AppText>
-            <View style={styles.badgeRowEnd}>
-              {dimensions && (
+          <View
+            testID="details-sheet"
+            style={[
+              local.sheet,
+              {
+                backgroundColor: tint(metadata.dominantColor, 0.82),
+                paddingBottom: insets.bottom + 18,
+              },
+            ]}
+          >
+            <View style={local.handle} />
+
+            <View style={local.titleRow}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
                 <AppText
-                  variant="label"
-                  color="textSecondary"
+                  variant="heading"
+                  color="#FFFFFF"
                   numberOfLines={1}
+                  ellipsizeMode="tail"
+                  testID="details-title"
+                  style={local.title}
                 >
-                  {dimensions.width} × {dimensions.height}
+                  {metadata.title}
                 </AppText>
-              )}
-              {/* HD state, moved from the top bar. Filled = the
-                  distinct full-resolution original is on screen. */}
+                {!!subtitle && (
+                  <AppText variant="label" color="rgba(255,255,255,0.85)" numberOfLines={1} style={local.sub}>
+                    {subtitle}
+                  </AppText>
+                )}
+                {!!dimensions && (
+                  <AppText variant="label" color="rgba(255,255,255,0.75)" numberOfLines={1} style={local.sub}>
+                    {dimensions.width >= 3840 ? '4K \u2022 ' : ''}
+                    {dimensions.width} \u00d7 {dimensions.height}
+                  </AppText>
+                )}
+                <PhotographerLink
+                  name={source.photographer}
+                  photographer={photographer}
+                  onPress={openPhotographer}
+                  style={{ marginTop: 2 }}
+                />
+              </View>
               <View
                 accessible
                 accessibilityLabel={hdBadge.accessibilityLabel}
-                style={[
-                  styles.sheetHdPill,
-                  {
-                    backgroundColor: hdLoaded
-                      ? theme.colors.primary
-                      : theme.colors.surfaceElevated,
-                    borderColor: hdLoaded
-                      ? theme.colors.primary
-                      : theme.colors.glassBorder,
-                  },
-                ]}
+                style={[local.hdPill, hdLoaded && { borderColor: 'rgba(255,255,255,0.9)' }]}
               >
                 {hdBadge.showSpinner && (
-                  <ActivityIndicator
-                    size="small"
-                    color={theme.colors.primary}
-                  />
+                  <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 6 }} />
                 )}
                 {hdBadge.showCheck && (
-                  <Check size={13} color={hdPillTextColor} strokeWidth={3} />
+                  <Check size={13} color="#FFFFFF" strokeWidth={3} style={{ marginRight: 4 }} />
                 )}
-                <AppText
-                  variant="label"
-                  color={hdPillTextColor}
-                  numberOfLines={1}
-                  style={{
-                    marginLeft:
-                      hdBadge.showSpinner || hdBadge.showCheck ? 6 : 0,
-                    fontSize: 12,
-                  }}
-                >
+                <AppText variant="label" color="#FFFFFF" numberOfLines={1} style={local.hdText}>
                   {hdBadge.label}
                 </AppText>
               </View>
             </View>
-          </View>
 
-          <AppText
-            variant="heading"
-            numberOfLines={2}
-            ellipsizeMode="tail"
-            testID="details-title"
-            style={{ marginTop: 2 }}
-          >
-            {metadata.title}
-          </AppText>
-
-          <PhotographerLink
-            name={source.photographer}
-            photographer={photographer}
-            onPress={openPhotographer}
-            style={{ marginTop: 2 }}
-          />
-
-          <View
-            style={[
-              styles.actionRow,
-              { marginTop: theme.spacing.sm, gap: theme.spacing.xs },
-            ]}
-          >
-            <AppButton
-              title={applying ? 'Applying...' : 'Apply'}
-              variant="primary"
-              size="sm"
-              loading={applying}
-              leftIcon={<Wallpaper size={15} color={primaryIconColor} />}
-              onPress={() => setApplySheetVisible(true)}
-              style={[styles.primaryAction, styles.compactAction]}
-            />
-            <AppButton
-              title={downloading ? 'Saving...' : 'Download'}
-              variant="glass"
-              size="sm"
-              loading={downloading}
-              leftIcon={<Download size={15} color={theme.colors.text} />}
-              onPress={handleDownload}
-              accessibilityLabel="Download to gallery"
-              style={[styles.secondaryAction, styles.compactAction]}
-            />
-            <AppButton
-              title="Customize"
-              variant="glass"
-              size="sm"
-              leftIcon={
-                <SlidersHorizontal size={15} color={theme.colors.text} />
-              }
-              onPress={() => setStudioVisible(true)}
-              accessibilityLabel="Open customization studio"
-              style={[styles.customizeAction, styles.compactAction]}
-            />
-          </View>
-          {/* Secondary actions moved from the top bar, labelled
-              so nothing is icon-only. */}
-          <View
-            style={[
-              styles.sheetActionRow,
-              { marginTop: theme.spacing.xs, gap: theme.spacing.xs },
-            ]}
-          >
-            <SheetActionChip
-              theme={theme}
-              icon={<Eye size={16} color={theme.colors.text} />}
-              label="Preview"
-              accessibilityLabel={previewLabel}
-              accessibilityState={{ selected: previewMode !== 'off' }}
-              onPress={() => setPreviewMode(nextPreviewMode)}
-            />
-            <SheetActionChip
-              theme={theme}
-              icon={<Info size={16} color={theme.colors.text} />}
-              label="Info"
-              accessibilityLabel="Wallpaper info and your history"
-              onPress={() => setInfoVisible(true)}
-            />
-            <SheetActionChip
-              theme={theme}
-              icon={<Share2 size={16} color={theme.colors.text} />}
-              label={sharing ? 'Sharing…' : 'Share'}
-              accessibilityLabel="Share wallpaper with attribution"
-              onPress={handleShare}
-              disabled={sharing}
-            />
-            <SheetActionChip
-              theme={theme}
-              icon={<FolderPlus size={16} color={theme.colors.text} />}
-              label="Collection"
-              accessibilityLabel="Add to collection"
-              onPress={() => setPickerVisible(true)}
-            />
-            {isZoomed && (
-              <SheetActionChip
-                theme={theme}
-                icon={<RotateCcw size={16} color={theme.colors.text} />}
-                label="Reset zoom"
-                onPress={resetZoom}
+            <View style={local.roundRow}>
+              <RoundAction
+                label="Favourite"
+                accessibilityLabel={liked ? 'Remove from favourites' : 'Add to favourites'}
+                accessibilityState={{ selected: liked }}
+                disabled={!isReady}
+                onPress={() => toggleFavorite(wallpaper)}
+                icon={
+                  <Heart
+                    size={24}
+                    color={liked ? '#FF5A76' : '#FFFFFF'}
+                    fill={liked ? '#FF5A76' : 'transparent'}
+                    strokeWidth={1.8}
+                  />
+                }
               />
-            )}
-          </View>
+              <RoundAction
+                label={downloading ? 'Saving' : 'Download'}
+                accessibilityLabel="Download to gallery"
+                disabled={downloading}
+                onPress={handleDownload}
+                icon={
+                  downloading ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Download size={24} color="#FFFFFF" strokeWidth={1.8} />
+                  )
+                }
+              />
+              <RoundAction
+                label={sharing ? 'Sharing' : 'Share'}
+                accessibilityLabel="Share wallpaper with attribution"
+                disabled={sharing}
+                onPress={handleShare}
+                icon={<Share2 size={23} color="#FFFFFF" strokeWidth={1.8} />}
+              />
+              <RoundAction
+                label={editing ? 'Editing' : 'Edit'}
+                accessibilityLabel="Edit in another app"
+                disabled={editing}
+                onPress={onEditInSystem}
+                icon={
+                  editing ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Pencil size={23} color="#FFFFFF" strokeWidth={1.8} />
+                  )
+                }
+              />
+            </View>
 
-          {hasEdits(edits) && (
-            <AppText
-              variant="caption"
-              color="textSecondary"
-              style={{ marginTop: theme.spacing.xs }}
+            <Pressable
+              onPress={() => setApplySheetVisible(true)}
+              disabled={applying}
+              accessibilityRole="button"
+              accessibilityLabel="Apply wallpaper"
+              style={({ pressed }) => [
+                local.applyBtn,
+                { backgroundColor: theme.colors.primary || '#10B981' },
+                pressed && styles.pressedDim,
+              ]}
             >
-              Edits: {describeEdits(edits)} — applied and downloaded copies
-              include them; the original is unchanged.
-            </AppText>
-          )}
+              {applying ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <AppText variant="label" color="#FFFFFF" style={local.applyText}>
+                  Apply
+                </AppText>
+              )}
+            </Pressable>
 
-          <Divider spacing="sm" />
+            {hasEdits(edits) && (
+              <AppText variant="caption" color="rgba(255,255,255,0.8)" style={{ marginTop: 10 }}>
+                Edits: {describeEdits(edits)}
+              </AppText>
+            )}
 
-          {/* Licence + orientation on one compact line; the licence
-              half stays the attribution tap target. */}
-          <View style={styles.infoGrid}>
+            <View style={local.smallRow}>
+              <SmallChip
+                label="Preview"
+                accessibilityLabel={previewLabel}
+                accessibilityState={{ selected: previewMode !== 'off' }}
+                onPress={() => setPreviewMode(nextPreviewMode)}
+                icon={<Eye size={15} color="#FFFFFF" />}
+              />
+              <SmallChip
+                label="System"
+                accessibilityLabel="Preview in system wallpaper picker"
+                onPress={onPreviewInSystem}
+                icon={<Home size={15} color="#FFFFFF" />}
+              />
+              <SmallChip
+                label="Info"
+                accessibilityLabel="Wallpaper info and your history"
+                onPress={() => setInfoVisible(true)}
+                icon={<Info size={15} color="#FFFFFF" />}
+              />
+              <SmallChip
+                label="Collection"
+                accessibilityLabel="Add to collection"
+                onPress={() => setPickerVisible(true)}
+                icon={<FolderPlus size={15} color="#FFFFFF" />}
+              />
+              {isZoomed && (
+                <SmallChip
+                  label="Reset zoom"
+                  onPress={resetZoom}
+                  icon={<RotateCcw size={15} color="#FFFFFF" />}
+                />
+              )}
+            </View>
+
+            <Divider spacing="sm" />
+
             <Pressable
               onPress={() => setAttributionVisible(true)}
               accessibilityRole="button"
               accessibilityLabel={`Licence and attribution: ${license.type}`}
-              style={({ pressed }) => [
-                styles.infoItem,
-                styles.licenceItem,
-                pressed && styles.pressedDim,
-              ]}
+              style={({ pressed }) => [local.licenceRow, pressed && styles.pressedDim]}
             >
               <ShieldCheck size={15} color={theme.colors.success} />
               <AppText
                 variant="caption"
-                color="text"
+                color="rgba(255,255,255,0.9)"
                 numberOfLines={1}
                 ellipsizeMode="tail"
-                style={styles.infoItemText}
+                style={{ marginLeft: 8 }}
               >
-                {`${license.type} · Attribution`}
+                {`${license.type} \u00b7 Attribution \u00b7 Portrait \u00b7 High-Res`}
               </AppText>
             </Pressable>
 
-            <View style={styles.infoItem}>
-              <Maximize2 size={15} color={theme.colors.accent} />
-              <AppText
-                variant="caption"
-                color="text"
-                numberOfLines={1}
-                style={styles.infoItemText}
-              >
-                Portrait • High-Res
-              </AppText>
-            </View>
+            <SimilarWallpapersRail
+              wallpaper={wallpaper}
+              onPress={(item, items) =>
+                navigation.push('WallpaperDetails', {
+                  wallpaper: item,
+                  listContext: buildDetailsListContext(items, item, 'similar'),
+                })
+              }
+              isFavorite={isFavorite}
+              onToggleFavorite={item => isReady && toggleFavorite(item)}
+            />
           </View>
-
-          {/* Similar rail integrated into the sheet card as a
-              compact section: never overlaps the image pinch/pan
-              canvas. push (not navigate) so each similar
-              wallpaper stacks a fresh Details and Back returns
-              here. */}
-          <SimilarWallpapersRail
-            wallpaper={wallpaper}
-            onPress={(item, items) =>
-              navigation.push('WallpaperDetails', {
-                wallpaper: item,
-                listContext: buildDetailsListContext(items, item, 'similar'),
-              })
-            }
-            isFavorite={isFavorite}
-            onToggleFavorite={item => isReady && toggleFavorite(item)}
-          />
-        </GlassCard>
-      </ScrollView>
+        </ScrollView>
       )}
     </Animated.View>
   );
 }
+
+const local = StyleSheet.create({
+  sheet: {
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    paddingHorizontal: 22,
+    paddingTop: 10,
+  },
+  handle: {
+    alignSelf: 'center',
+    width: 44,
+    height: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.75)',
+    marginBottom: 16,
+  },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  title: { fontSize: 26, lineHeight: 32, fontWeight: '700' },
+  sub: { fontSize: 14, marginTop: 3 },
+  hdPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.55)',
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    marginTop: 4,
+  },
+  hdText: { fontSize: 15, fontWeight: '600' },
+  roundRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 22,
+    paddingHorizontal: 2,
+  },
+  roundWrap: { alignItems: 'center', width: 72 },
+  roundCircle: {
+    width: 58,
+    height: 58,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.35)',
+  },
+  roundLabel: { marginTop: 8, fontSize: 13 },
+  applyBtn: {
+    height: 58,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 20,
+  },
+  applyText: { fontSize: 18, fontWeight: '700' },
+  smallRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 16,
+  },
+  smallChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 40,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.30)',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  licenceRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },
+});

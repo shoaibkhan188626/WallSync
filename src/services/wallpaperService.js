@@ -144,3 +144,19 @@ export async function previewInSystem(uri) {
   return native.previewInSystem(uri);
 }
 export const saveWallpaperToGallery = defaultService.saveWallpaperToGallery;
+
+// System edit hand-off: saves to MediaStore and opens the ACTION_EDIT
+// chooser so the user picks their editor app. Resolves false when no
+// editor is available.
+export async function editInSystem(uri, title, provider) {
+  const native = NativeModules.WallSyncWallpaper;
+  if (!native?.editInSystem || !uri) return false;
+  return native.editInSystem(uri, String(title || ''), String(provider || ''));
+}
+
+// On return from the editor: edited image URI, or null if nothing saved.
+export async function getEditedResult() {
+  const native = NativeModules.WallSyncWallpaper;
+  if (!native?.getEditedResult) return null;
+  return native.getEditedResult();
+}

@@ -2,9 +2,12 @@ package com.wallsync.wallpaper
 
 import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ContentUris
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -36,6 +39,9 @@ class WallSyncWallpaperModule(
 
   // Serialises apply/save so rapid taps can't race each other.
   private val mutex = Mutex()
+  private var pendingEditUri: String? = null
+  private var pendingEditSinceSec: Long = 0
+  private var pendingEditSize: Long = -1
 
   init {
     scope.launch {
@@ -253,6 +259,93 @@ class WallSyncWallpaperModule(
   }
 
   // -------------------------------------------------------------------------
+
+  // System edit hand-off: save a copy to MediaStore (Pictures/WallSync),
+  // hand it to the user's chosen editor via ACTION_EDIT with read+write
+  // grants, and remember it so getEditedResult can pick the result up.
+  @ReactMethod
+  fun editInSystem(sourceUri: String, title: String, provider: String, promise: Promise) {
+    runLocked(promise, "EDIT_FAILED") {
+      val activity = reactApplicationContext.currentActivity
+        ?: throw WallpaperException("EDIT_FAILED", "No active screen.")
+      val saved = WallpaperEngine.saveToGallery(
+        reactApplicationContext, sourceUri, title, provider)
+      val uri = Uri.parse(saved)
+      val resolver = reactApplicationContext.contentResolver
+      pendingEditUri = saved
+      pendingEditSinceSec = System.currentTimeMillis() / 1000
+      pendingEditSize = querySize(uri)
+      val mime = resolver.getType(uri) ?: "image/jpeg"
+      val edit = Intent(Intent.ACTION_EDIT).apply {
+        setDataAndType(uri, mime)
+        clipData = ClipData.newUri(resolver, title, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+      }
+      val chooser = Intent.createChooser(edit, "Edit with").apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+      }
+      try {
+        activity.startActivity(chooser)
+        true
+      } catch (e: ActivityNotFoundException) {
+        pendingEditUri = null
+        false
+      }
+    }
+  }
+
+  private fun querySize(uri: Uri): Long {
+    return try {
+      reactApplicationContext.contentResolver.query(
+        uri, arrayOf(MediaStore.Images.Media.SIZE), null, null, null
+      )?.use { c -> if (c.moveToFirst()) c.getLong(0) else -1L } ?: -1L
+    } catch (e: Exception) { -1L }
+  }
+
+  // After returning from the editor: the edited file if it changed in
+  // place, else the newest gallery image (editors that save a copy),
+  // else null (cancelled / nothing saved).
+  @ReactMethod
+  fun getEditedResult(promise: Promise) {
+    runLocked(promise, "EDIT_FAILED") {
+      val pending = pendingEditUri ?: return@runLocked null
+      val resolver = reactApplicationContext.contentResolver
+      var result: String? = null
+      // Newest gallery image first: covers save-a-copy editors.
+      try {
+        resolver.query(
+          MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+          arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_MODIFIED),
+          null, null, MediaStore.Images.Media.DATE_MODIFIED + " DESC"
+        )?.use { c ->
+          if (c.moveToFirst()) {
+            val id = c.getLong(0); val modified = c.getLong(1)
+            val newest = ContentUris.withAppendedId(
+              MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id).toString()
+            if (newest != pending && modified >= pendingEditSinceSec - 2) {
+              result = newest
+            }
+          }
+        }
+      } catch (e: Exception) { /* fall through to in-place check */ }
+      if (result == null) {
+        val uri = Uri.parse(pending)
+        var modified = 0L
+        try {
+          resolver.query(uri, arrayOf(MediaStore.Images.Media.DATE_MODIFIED),
+            null, null, null)?.use { c -> if (c.moveToFirst()) modified = c.getLong(0) }
+        } catch (e: Exception) { }
+        if (modified > pendingEditSinceSec || querySize(uri) != pendingEditSize) {
+          result = pending
+        }
+      }
+      if (result != null) pendingEditUri = null
+      result
+    }
+  }
+
   // Phase C: share-in. MainActivity is singleTask; a SEND intent lands
   // in onNewIntent (warm) or the launch intent (cold). JS polls this on
   // mount and on every app activation; consuming clears the intent so
@@ -320,7 +413,7 @@ class WallSyncWallpaperModule(
     promise.resolve(target)
   }
 
-  private fun runLocked(promise: Promise, fallbackCode: String, block: () -> Any) {
+  private fun runLocked(promise: Promise, fallbackCode: String, block: () -> Any?) {
     scope.launch {
       try {
         val result = mutex.withLock { block() }

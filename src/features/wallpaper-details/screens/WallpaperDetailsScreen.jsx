@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { View, StatusBar, Animated, useWindowDimensions } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { View, StatusBar, Animated, AppState, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../../hooks/useTheme';
 import { useReducedMotion } from '../../../hooks/useReducedMotion';
@@ -18,14 +18,13 @@ import { DetailsTopBar } from '../components/DetailsTopBar';
 import { StatusToast } from '../components/StatusToast';
 import { DetailsBottomSheet } from '../components/DetailsBottomSheet';
 import { ApplySheet, AttributionSheet } from '../components/ApplySheet';
-import { CustomizeStudio } from '../components/CustomizeStudio';
 import { InfoSheet } from '../components/InfoSheet';
 import { detailsStyles as styles } from '../components/detailsStyles';
 import { useToast } from '../hooks/useToast';
 import { useWallpaperScrollMode } from '../../../hooks/useWallpaperScrollMode';
 import { useZoomPan } from '../hooks/useZoomPan';
 import { useWallpaperApply } from '../hooks/useWallpaperApply';
-import { previewInSystem } from '../../../services/wallpaperService';
+import { previewInSystem, editInSystem, getEditedResult } from '../../../services/wallpaperService';
 import { useDetailsSheets } from '../hooks/useDetailsSheets';
 
 /**
@@ -60,6 +59,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const { sheets, setSheet, resetSheets, openAttributionFromInfo } =
     useDetailsSheets({ initialInfoVisible: route.params?.openInfo === true });
   const [edits, setEdits] = useState(DEFAULT_EDITS);
+  const [editedUri, setEditedUri] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const editPendingRef = useRef(false);
   const [fullLoaded, setFullLoaded] = useState(false);
   const [fullFailed, setFullFailed] = useState(false);
   const [previewLoaded, setPreviewLoaded] = useState(false);
@@ -158,6 +160,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     showStatus,
     onApplyStart: () => setSheet('apply', false),
     scrollMode,
+    editedUri,
   });
 
   const liked = isFavorite(wallpaper.id);
@@ -190,6 +193,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     setPreviewLoaded(false);
     setPreviewFailed(false);
     setEdits(DEFAULT_EDITS);
+    setEditedUri(null);
     setCompareOriginal(false);
     setCropZoom(1);
     setPreviewMode('off');
@@ -262,6 +266,55 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     goToNeighbour(action);
   };
 
+  const handleEditInSystem = async () => {
+    if (editing) return;
+    setEditing(true);
+    try {
+      const ok = await editInSystem(
+        editedUri || source.originalUrl || source.previewUrl,
+        metadata.title,
+        source.provider,
+      );
+      if (!ok) {
+        setEditing(false);
+        showStatus('No editor app found on this phone.', 'danger');
+        return;
+      }
+      editPendingRef.current = true;
+      showStatus('Edit, save, then come back. I will pick it up.', 'primary');
+    } catch (error) {
+      setEditing(false);
+      showStatus(error?.message || 'Could not open an editor.', 'danger');
+    }
+  };
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active' || !editPendingRef.current) return;
+      editPendingRef.current = false;
+      setTimeout(async () => {
+        try {
+          const uri = await getEditedResult();
+          if (uri) {
+            setEditedUri(uri);
+            setFullLoaded(false);
+            setFullFailed(false);
+            showStatus('Edited image ready. Apply it?', 'success');
+            setSheet('apply', true);
+          } else {
+            showStatus('No edited image found. Original kept.', 'primary');
+          }
+        } catch (error) {
+          showStatus('Could not load the edited image.', 'danger');
+        } finally {
+          setEditing(false);
+        }
+      }, 700);
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const updateEdit = (key, value) =>
     setEdits(prev => normalizeEdits({ ...prev, [key]: value }));
 
@@ -289,7 +342,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         translateXAnim={zoom.translateXAnim}
         translateYAnim={zoom.translateYAnim}
         scaleAnim={zoom.scaleAnim}
-        source={source}
+        source={editedUri ? { ...source, originalUrl: editedUri, previewUrl: editedUri } : source}
         edits={compareOriginal ? DEFAULT_EDITS : edits}
         fullLoaded={fullLoaded}
         fullFailed={fullFailed}
@@ -363,7 +416,8 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           primaryIconColor={primaryIconColor}
           setApplySheetVisible={visible => setSheet('apply', visible)}
           handleDownload={handleDownload}
-          setStudioVisible={visible => setSheet('studio', visible)}
+          onEditInSystem={handleEditInSystem}
+          editing={editing}
           edits={edits}
           license={license}
           setAttributionVisible={visible => setSheet('attribution', visible)}
@@ -424,22 +478,6 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         openPhotographer={openPhotographer}
       />
 
-      <CustomizeStudio
-        studioVisible={sheets.studio}
-        setStudioVisible={visible => setSheet('studio', visible)}
-        theme={theme}
-        edits={edits}
-        updateEdit={updateEdit}
-        setEdits={setEdits}
-        compareOriginal={compareOriginal}
-        onCompareChange={setCompareOriginal}
-        cropZoom={cropZoom}
-        onCropZoom={value => {
-          setCropZoom(value);
-          zoom.setCropScale(value);
-        }}
-        dimensions={dimensions}
-      />
 
       <CollectionPickerModal
         visible={sheets.picker}

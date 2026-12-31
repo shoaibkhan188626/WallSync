@@ -19,6 +19,7 @@ export function useWallpaperApply({
   showStatus,
   onApplyStart,
   scrollMode = 'scroll',
+  editedUri = null,
 }) {
   const [applying, setApplying] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -31,7 +32,7 @@ export function useWallpaperApply({
     showStatus(`Applying to ${targetLabel}...`, 'primary', false);
 
     try {
-      const targetUri = source.originalUrl || source.previewUrl;
+      const targetUri = editedUri || source.originalUrl || source.previewUrl;
       const crop = currentCrop();
       await applyWallpaperFromUri(
         targetUri,
@@ -62,7 +63,7 @@ export function useWallpaperApply({
     setDownloading(true);
     showStatus('Saving to gallery...', 'primary', false);
     try {
-      const targetUri = source.originalUrl || source.previewUrl;
+      const targetUri = editedUri || source.originalUrl || source.previewUrl;
       await saveWallpaperToGallery(targetUri, {
         title: metadata.title,
         provider: source.provider,
