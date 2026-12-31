@@ -106,6 +106,7 @@ export function DetailsBottomSheet({
   isZoomed,
   resetZoom,
   setPreviewMode,
+  onPreviewInSystem,
   setInfoVisible,
   handleShare,
   sharing,
@@ -159,6 +160,26 @@ export function DetailsBottomSheet({
               {previewMode === 'lock'
                 ? 'Show home preview'
                 : 'Exit preview'}
+            </AppText>
+          </Pressable>
+          <Pressable
+            onPress={onPreviewInSystem}
+            accessibilityRole="button"
+            accessibilityLabel="Preview in system wallpaper picker"
+            style={({ pressed }) => [
+              styles.previewModeChip,
+              styles.darkGlassBtn,
+              { marginTop: 8 },
+              pressed && styles.pressedDim,
+            ]}
+          >
+            <Home size={16} color={overlayText} />
+            <AppText
+              variant="label"
+              color={overlayText}
+              style={styles.sheetActionChipText}
+            >
+              Preview in system
             </AppText>
           </Pressable>
         </View>

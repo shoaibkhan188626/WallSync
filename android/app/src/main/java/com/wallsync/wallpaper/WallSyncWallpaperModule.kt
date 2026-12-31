@@ -1,5 +1,7 @@
 package com.wallsync.wallpaper
 
+import android.app.WallpaperManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -217,6 +219,36 @@ class WallSyncWallpaperModule(
       }
       activity.startActivity(chooser)
       true
+    }
+  }
+
+  // System crop-and-set preview: each manufacturer's lock/home
+  // differs, so offer the OS flow alongside our own lock preview.
+  // Resolves false when no activity handles the intent, so JS can
+  // fall back to the in-app preview.
+  @ReactMethod
+  fun previewInSystem(sourceUri: String, promise: Promise) {
+    runLocked(promise, "PREVIEW_FAILED") {
+      val activity = reactApplicationContext.currentActivity
+        ?: throw WallpaperException("PREVIEW_FAILED", "No active screen.")
+      val (file, _) =
+        WallpaperEngine.prepareShareFile(reactApplicationContext, sourceUri)
+      val uri = FileProvider.getUriForFile(
+        reactApplicationContext,
+        reactApplicationContext.packageName + ".fileprovider",
+        file
+      )
+      try {
+        val intent = WallpaperManager.getInstance(reactApplicationContext)
+          .getCropAndSetWallpaperIntent(uri)
+          .apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        activity.startActivity(intent)
+        true
+      } catch (e: ActivityNotFoundException) {
+        false
+      } catch (e: IllegalArgumentException) {
+        false
+      }
     }
   }
 

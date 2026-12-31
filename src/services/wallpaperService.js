@@ -132,4 +132,15 @@ const defaultService = createWallpaperService({
 });
 
 export const applyWallpaperFromUri = defaultService.applyWallpaperFromUri;
+
+// System crop-and-set preview (manufacturer lock/home differs).
+// Resolves false when the intent is unavailable so callers can
+// fall back to the in-app lock preview.
+export async function previewInSystem(uri) {
+  const native = NativeModules.WallSyncWallpaper;
+  if (!native?.previewInSystem || !uri) {
+    return false;
+  }
+  return native.previewInSystem(uri);
+}
 export const saveWallpaperToGallery = defaultService.saveWallpaperToGallery;

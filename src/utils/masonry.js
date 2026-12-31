@@ -10,11 +10,16 @@
  * reshuffles cards already on screen.
  */
 
-// Card aspect ratio is width / height. Portrait wallpapers live
-// around 0.45–0.75; the clamp keeps cards wallpaper-shaped (no
-// extreme crops) while still giving visible height variation.
-export const MASONRY_MIN_ASPECT = 0.55;
-export const MASONRY_MAX_ASPECT = 0.88;
+// Card height is driven by the wallpaper's own height/width
+// ratio, clamped to 0.9–1.6 so the masonry feels alive (short
+// wide cards next to tall portrait ones) without extreme crops.
+// Aspect ratio here is width / height, i.e. the reciprocal:
+// 1/1.6 .. 1/0.9. Decided from metadata before the image loads,
+// so cards never jump while previews stream in.
+export const MASONRY_MIN_HEIGHT_RATIO = 0.9;
+export const MASONRY_MAX_HEIGHT_RATIO = 1.6;
+export const MASONRY_MIN_ASPECT = 1 / MASONRY_MAX_HEIGHT_RATIO;
+export const MASONRY_MAX_ASPECT = 1 / MASONRY_MIN_HEIGHT_RATIO;
 // Items per virtualized segment. 12 cards ≈ 3 phone screens of
 // masonry per segment — small enough to virtualize meaningfully,
 // large enough that column balancing looks natural.
@@ -25,7 +30,7 @@ export const MASONRY_COLUMNS = 2;
 const GAP_UNITS = 0.07;
 // Deterministic aspects for items without known dimensions
 // (e.g. NASA): varied, stable per id, never extreme.
-const UNKNOWN_ASPECTS = [0.58, 0.64, 0.7, 0.76, 0.82];
+const UNKNOWN_ASPECTS = [0.66, 0.74, 0.82, 0.92, 1.02];
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
