@@ -25,6 +25,7 @@ import { useToast } from '../hooks/useToast';
 import { useWallpaperScrollMode } from '../../../hooks/useWallpaperScrollMode';
 import { useZoomPan } from '../hooks/useZoomPan';
 import { useWallpaperApply } from '../hooks/useWallpaperApply';
+import { previewInSystem } from '../../../services/wallpaperService';
 import { useDetailsSheets } from '../hooks/useDetailsSheets';
 
 /**
@@ -63,7 +64,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const [fullFailed, setFullFailed] = useState(false);
   const [previewLoaded, setPreviewLoaded] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
-  const [hudVisible, setHudVisible] = useState(true);
+  const [hudVisible, setHudVisible] = useState(false);
   // Phase D: 'off' | 'lock' | 'home' preview overlay. Purely visual;
   // never feeds apply/download/crop state.
   const [previewMode, setPreviewMode] = useState('off');
@@ -75,7 +76,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   const contentFadeAnim = useRef(new Animated.Value(1)).current;
   const heartScaleAnim = useRef(new Animated.Value(0.6)).current;
   const heartOpacityAnim = useRef(new Animated.Value(0)).current;
-  const hudOpacity = useRef(new Animated.Value(1)).current;
+  const hudOpacity = useRef(new Animated.Value(0)).current;
 
   const toggleHud = () => {
     setHudVisible(prev => {
@@ -193,8 +194,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     setCropZoom(1);
     setPreviewMode('off');
     resetSheets();
-    setHudVisible(true);
-    hudOpacity.setValue(1);
+    // Keep HUD hidden across swipes; tap toggles it back on.
     zoom.resetGesture();
   };
 
@@ -376,6 +376,18 @@ export function WallpaperDetailsScreen({ route, navigation }) {
           isZoomed={zoom.isZoomed}
           resetZoom={zoom.resetZoom}
           setPreviewMode={setPreviewMode}
+          onPreviewInSystem={async () => {
+            const ok = await previewInSystem(
+              source.originalUrl || source.previewUrl,
+            ).catch(() => false);
+            if (!ok) {
+              setPreviewMode('lock');
+              showStatus(
+                'System preview unavailable, showing lock preview.',
+                'primary',
+              );
+            }
+          }}
           setInfoVisible={visible => setSheet('info', visible)}
           handleShare={handleShare}
           sharing={sharing}

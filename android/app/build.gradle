@@ -52,6 +52,9 @@ react {
 
     /* Autolinking */
     autolinkLibrariesWithApp()
+    //
+    // Added by install-expo-modules
+    entryFile = file("../../index.js")
 }
 
 /**
@@ -82,8 +85,8 @@ android {
         applicationId "com.wallsync"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 6
-        versionName "1.2.2"
+        versionCode 7
+        versionName "1.3.0"
     }
     signingConfigs {
         release {
@@ -181,3 +184,6 @@ tasks.matching {
 tasks.matching {
     it.name in ['assembleRelease', 'bundleRelease', 'createBundleReleaseJsAndAssets']
 }.configureEach { dependsOn 'verifyWallSyncReleaseConfig' }
+
+
+

@@ -28,6 +28,7 @@ import {
   WALLPAPER_PROVIDERS,
 } from '../../../utils/constants';
 import { resolveEmptyFeedState } from '../../../utils/feedState';
+import { wallpaperOfTheDay } from '../../../utils/wallpaperOfDay';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import {
@@ -48,6 +49,7 @@ import {
   CategoryPillList,
   ToneColorFilter,
   MasonryWallpaperGrid,
+  CachedImage,
   WallpaperGridSkeleton,
   ScrollTopFab,
 } from '../../../components';
@@ -467,6 +469,41 @@ export function DiscoverScreen({ navigation }) {
         style={{ marginBottom: theme.spacing.sm }}
       />
 
+      {selectedCategory === 'all' && !hasFilter && wallpapers.length > 0 && (
+        <Pressable
+          onPress={() => openDetails(wallpaperOfTheDay(wallpapers))}
+          accessibilityRole="button"
+          accessibilityLabel="Wallpaper of the day, open details"
+          style={[
+            styles.wotdHero,
+            {
+              borderRadius: theme.radius.lg,
+              borderColor: theme.colors.glassBorder,
+              marginBottom: theme.spacing.md,
+            },
+          ]}
+        >
+          <CachedImage
+            source={{
+              uri:
+                wallpaperOfTheDay(wallpapers)?.source?.previewUrl ||
+                wallpaperOfTheDay(wallpapers)?.source?.originalUrl,
+            }}
+            resizeMode="cover"
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={styles.wotdScrim} />
+          <View style={styles.wotdText}>
+            <AppText variant="caption" weight="bold" color="#10B981">
+              WALLPAPER OF THE DAY
+            </AppText>
+            <AppText variant="title" color="#FFFFFF" numberOfLines={1}>
+              {wallpaperOfTheDay(wallpapers)?.metadata?.title || 'Today’s pick'}
+            </AppText>
+          </View>
+        </Pressable>
+      )}
+
       {(showFilters ?? hasFilter) && (
         <>
           <CategoryPillList
@@ -781,6 +818,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  wotdHero: {
+    height: 210,
+    overflow: 'hidden',
+    borderWidth: 1,
+    justifyContent: 'flex-end',
+  },
+  wotdScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.28)',
+  },
+  wotdText: { padding: 16 },
   footerLoader: {
     paddingVertical: 18,
     alignItems: 'center',

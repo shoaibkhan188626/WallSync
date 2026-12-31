@@ -42,7 +42,7 @@ const SOURCE_OPTIONS = [
 function ChipRow({ options, selectedKey, onSelect, theme, disabled = false }) {
   return (
     <View style={styles.chipRow}>
-      {options.map(({ key, label }) => {
+      {options.map(({ key, label, badge }) => {
         const selected = key === selectedKey;
         return (
           <Pressable
@@ -50,7 +50,7 @@ function ChipRow({ options, selectedKey, onSelect, theme, disabled = false }) {
             disabled={disabled}
             onPress={() => onSelect(key)}
             accessibilityRole="button"
-            accessibilityLabel={label}
+            accessibilityLabel={badge ? `${label}, ${badge}` : label}
             accessibilityState={{ selected, disabled }}
             style={[
               styles.chip,
@@ -68,6 +68,28 @@ function ChipRow({ options, selectedKey, onSelect, theme, disabled = false }) {
             >
               {label}
             </AppText>
+            {badge ? (
+              <View
+                style={[
+                  styles.recommendedBadge,
+                  {
+                    backgroundColor: selected
+                      ? theme.colors.background
+                      : theme.colors.primary,
+                    borderRadius: theme.radius.full,
+                  },
+                ]}
+              >
+                <AppText
+                  variant="caption"
+                  weight="bold"
+                  color={selected ? 'text' : theme.colors.background}
+                  style={styles.recommendedBadgeText}
+                >
+                  {badge}
+                </AppText>
+              </View>
+            ) : null}
           </Pressable>
         );
       })}
@@ -215,7 +237,11 @@ function AutomationPanelControls() {
       <ChipRow
         disabled={controlsDisabled}
         theme={theme}
-        options={WALLPAPER_PROVIDERS.map(p => ({ key: p.id, label: p.label }))}
+        options={WALLPAPER_PROVIDERS.map(p => ({
+          key: p.id,
+          label: p.label,
+          badge: p.recommended ? 'Recommended' : undefined,
+        }))}
         selectedKey={config.provider}
         onSelect={provider => applyConfig({ ...config, provider })}
       />
@@ -232,6 +258,15 @@ function AutomationPanelControls() {
                 config.sourceType === 'collection' ? 'collection' : 'favourites'
               } rotate.`}
       </AppText>
+      {WALLPAPER_PROVIDERS.find(p => p.id === config.provider)?.note ? (
+        <AppText
+          variant="caption"
+          color="textSecondary"
+          style={{ marginTop: theme.spacing.xs }}
+        >
+          {WALLPAPER_PROVIDERS.find(p => p.id === config.provider).note}
+        </AppText>
+      ) : null}
       {config.provider !== 'all' &&
         config.sourceType !== 'category' &&
         payload.snapshotUrls.length === 0 && (
@@ -396,10 +431,14 @@ const styles = StyleSheet.create({
   chip: {
     minHeight: 48,
     paddingHorizontal: 14,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
     borderWidth: 1,
   },
+  recommendedBadge: { paddingHorizontal: 6, paddingVertical: 2 },
+  recommendedBadgeText: { fontSize: 9, letterSpacing: 0.4 },
   sectionLabel: { marginTop: 16 },
   hourStepper: {
     flexDirection: 'row',
