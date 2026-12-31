@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Animated } from 'react-native';
-import { ArrowLeft, Heart } from 'lucide-react-native';
+import { ArrowLeft, Heart, MoveHorizontal, Pin } from 'lucide-react-native';
 import { IconButton, AppText } from '../../../components';
 import { detailsStyles as styles } from './detailsStyles';
 
@@ -19,6 +19,8 @@ export function DetailsTopBar({
   isReady,
   toggleFavorite,
   wallpaper,
+  scrollMode = 'scroll',
+  onToggleScrollMode,
 }) {
   const overlayText = theme.colors.overlayText;
   const hasPosition = listContext && listContext.items.length > 1;
@@ -79,21 +81,42 @@ export function DetailsTopBar({
         <View />
       )}
 
-      <IconButton
-        icon={
-          <Heart
-            size={20}
-            color={liked ? theme.colors.danger : overlayText}
-            fill={liked ? theme.colors.danger : 'transparent'}
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        {onToggleScrollMode ? (
+          <IconButton
+            icon={
+              scrollMode === 'scroll' ? (
+                <MoveHorizontal size={20} color={overlayText} />
+              ) : (
+                <Pin size={20} color={overlayText} />
+              )
+            }
+            accessibilityLabel={
+              scrollMode === 'scroll'
+                ? 'Wallpaper scrolls with homescreen pages. Tap to fix it in place'
+                : 'Wallpaper fixed in place. Tap to scroll with homescreen pages'
+            }
+            accessibilityState={{ selected: scrollMode === 'scroll' }}
+            onPress={onToggleScrollMode}
+            style={styles.darkGlassBtn}
           />
-        }
-        accessibilityLabel={
-          liked ? 'Remove from favourites' : 'Add to favourites'
-        }
-        accessibilityState={{ selected: liked }}
-        onPress={() => isReady && toggleFavorite(wallpaper)}
-        style={styles.darkGlassBtn}
-      />
+        ) : null}
+        <IconButton
+          icon={
+            <Heart
+              size={20}
+              color={liked ? theme.colors.danger : overlayText}
+              fill={liked ? theme.colors.danger : 'transparent'}
+            />
+          }
+          accessibilityLabel={
+            liked ? 'Remove from favourites' : 'Add to favourites'
+          }
+          accessibilityState={{ selected: liked }}
+          onPress={() => isReady && toggleFavorite(wallpaper)}
+          style={styles.darkGlassBtn}
+        />
+      </View>
     </Animated.View>
   );
 }

@@ -143,7 +143,9 @@ describe('WallpaperCard long-press', () => {
       );
     });
     const card = renderer.root
-      .findAllByProps({ accessibilityLabel: 'Mountain light by Jane Doe, unsplash' })
+      .findAllByProps({
+        accessibilityLabel: 'Mountain light by Jane Doe, unsplash',
+      })
       .find(node => node.props.onLongPress);
     expect(card).toBeTruthy();
     expect(card.props.delayLongPress).toBe(350);
@@ -175,7 +177,9 @@ describe('WallpaperCard long-press', () => {
       );
     });
     const card = renderer.root
-      .findAllByProps({ accessibilityLabel: 'Mountain light by Jane Doe, unsplash' })
+      .findAllByProps({
+        accessibilityLabel: 'Mountain light by Jane Doe, unsplash',
+      })
       .find(node => node.props.onPress);
     expect(card.props.onLongPress).toBeUndefined();
     expect(card.props.accessibilityActions).toBeUndefined();
@@ -232,6 +236,9 @@ describe('WallpaperActionSheet', () => {
     expect(applyWallpaperFromUri).toHaveBeenCalledWith(
       'https://example.org/original.jpg',
       'both',
+      undefined,
+      undefined,
+      'scroll',
     );
     expect(recordApply).toHaveBeenCalledWith(
       expect.objectContaining({ target: 'both', origin: 'manual' }),
@@ -249,9 +256,7 @@ describe('WallpaperActionSheet', () => {
       'https://example.org/original.jpg',
       { title: 'Mountain light', provider: 'unsplash' },
     );
-    expect(textValues(renderer.root)).toContain(
-      'Saved to Pictures/WallSync.',
-    );
+    expect(textValues(renderer.root)).toContain('Saved to Pictures/WallSync.');
     await ReactTestRenderer.act(async () => renderer.unmount());
 
     const second = await renderSheet();

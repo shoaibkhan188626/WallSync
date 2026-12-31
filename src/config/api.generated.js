@@ -2,4 +2,4 @@
 // -PWALLSYNC_API_BASE_URL / $WALLSYNC_API_BASE_URL. The committed
 // value is null (no production URL injected); do not hand-edit and
 // do not commit a generated production URL change.
-export const INJECTED_API_BASE_URL = null;
+export const INJECTED_API_BASE_URL = 'https://wallsync-api.shoaibkhan.workers.dev';

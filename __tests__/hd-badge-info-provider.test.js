@@ -3,7 +3,8 @@
  * back-to-top, rotation provider selector, Details info sheet.
  */
 import React from 'react';
-import { FlatList, Image } from 'react-native';
+import { FlatList } from 'react-native';
+import FastImage from 'react-native-fast-image';
 import ReactTestRenderer from 'react-test-renderer';
 import { ThemeProvider } from '../src/app/providers/ThemeProvider';
 import { FavoritesProvider } from '../src/app/providers/FavoritesProvider';
@@ -108,7 +109,11 @@ describe('HD badge states', () => {
 
   test('spinner only while a distinct original is loading', () => {
     const badge = resolveHdBadge({ source: wp.source, metadata: wp.metadata });
-    expect(badge).toMatchObject({ state: 'loading', label: 'HD', showSpinner: true });
+    expect(badge).toMatchObject({
+      state: 'loading',
+      label: 'HD',
+      showSpinner: true,
+    });
   });
 
   test('loaded = filled HD + check + known resolution', () => {
@@ -138,13 +143,24 @@ describe('HD badge states', () => {
       metadata: wp.metadata,
       fullFailed: true,
     });
-    expect(badge).toMatchObject({ state: 'preview', label: 'Preview', showSpinner: false });
+    expect(badge).toMatchObject({
+      state: 'preview',
+      label: 'Preview',
+      showSpinner: false,
+    });
   });
 
   test('same-as-preview never spins and never claims HD', () => {
-    const source = { previewUrl: 'https://x/a.jpg', originalUrl: 'https://x/a.jpg' };
+    const source = {
+      previewUrl: 'https://x/a.jpg',
+      originalUrl: 'https://x/a.jpg',
+    };
     const badge = resolveHdBadge({ source, metadata: wp.metadata });
-    expect(badge).toMatchObject({ state: 'preview', label: 'Preview', showSpinner: false });
+    expect(badge).toMatchObject({
+      state: 'preview',
+      label: 'Preview',
+      showSpinner: false,
+    });
   });
 });
 
@@ -167,7 +183,12 @@ describe('wallpaper info + your history', () => {
 
   test('unknown dimensions/colour are omitted, not fabricated', () => {
     const wp = wallpaper({
-      metadata: { title: 'Mystery', width: null, height: 0, dominantColor: null },
+      metadata: {
+        title: 'Mystery',
+        width: null,
+        height: 0,
+        dominantColor: null,
+      },
     });
     const info = buildWallpaperInfo(wp, {});
     const labels = info.rows.map(r => r.label);
@@ -180,7 +201,9 @@ describe('wallpaper info + your history', () => {
     const info = buildWallpaperInfo(wallpaper(), {});
     expect(info.history.hasAnyHistory).toBe(false);
     expect(info.history.applies).toEqual([]);
-    expect(info.history.emptyMessage).toBe("You haven't applied this wallpaper yet");
+    expect(info.history.emptyMessage).toBe(
+      "You haven't applied this wallpaper yet",
+    );
   });
 
   test('history matches by id and by rotation URL; favourites/collections/vault surface', () => {
@@ -261,7 +284,9 @@ describe('wallpaper info + your history', () => {
     expect(labels).toContain('Imported');
     expect(labels).not.toContain('External ID');
     expect(labels).not.toContain('Categories');
-    expect(info.history.importedNote).toContain('original source and licence unknown');
+    expect(info.history.importedNote).toContain(
+      'original source and licence unknown',
+    );
     expect(info.attribution.attributionUrl).toBeNull();
   });
 });
@@ -276,7 +301,11 @@ describe('rotation provider selector (JS)', () => {
     },
     metadata: { title: id, dominantColor: '#101010' },
   });
-  const favourites = [fav('n1', 'nasa'), fav('u1', 'unsplash'), fav('i1', 'imported')];
+  const favourites = [
+    fav('n1', 'nasa'),
+    fav('u1', 'unsplash'),
+    fav('i1', 'imported'),
+  ];
 
   test('normalize: default all, case-insensitive, unknown -> all', () => {
     expect(normalizeAutomation({}).provider).toBe('all');
@@ -293,7 +322,14 @@ describe('rotation provider selector (JS)', () => {
     expect(payload.provider).toBe('nasa');
     expect(payload.snapshotUrls).toEqual(['https://x/n1.jpg']);
     expect(payload.snapshotItems).toEqual([
-      { url: 'https://x/n1.jpg', luminance: expect.any(Number), provider: 'nasa', wallpaperId: 'n1', title: 'n1', previewUrl: 'https://x/n1-p.jpg' },
+      {
+        url: 'https://x/n1.jpg',
+        luminance: expect.any(Number),
+        provider: 'nasa',
+        wallpaperId: 'n1',
+        title: 'n1',
+        previewUrl: 'https://x/n1-p.jpg',
+      },
     ]);
   });
 
@@ -352,12 +388,18 @@ describe('rotation provider selector (JS)', () => {
   });
 
   test('signature rescopes by provider, all keeps the legacy signature', () => {
-    expect(rotationSourceSignature({ sourceType: 'favourites' })).toBe('favourites|');
+    expect(rotationSourceSignature({ sourceType: 'favourites' })).toBe(
+      'favourites|',
+    );
     expect(
       rotationSourceSignature({ sourceType: 'favourites', provider: 'nasa' }),
     ).toBe('favourites||nasa');
     expect(
-      rotationSourceSignature({ sourceType: 'category', category: 'space', provider: 'nasa' }),
+      rotationSourceSignature({
+        sourceType: 'category',
+        category: 'space',
+        provider: 'nasa',
+      }),
     ).toBe('category|space|nasa');
     expect(
       rotationSourceSignature({ sourceType: 'category', category: 'space' }),
@@ -366,7 +408,7 @@ describe('rotation provider selector (JS)', () => {
 });
 
 describe('grid card image quality props', () => {
-  test('resize decode, no fade, shared headers', async () => {
+  test('cached image, immutable cache, shared headers', async () => {
     let renderer;
     await ReactTestRenderer.act(async () => {
       renderer = ReactTestRenderer.create(
@@ -375,9 +417,9 @@ describe('grid card image quality props', () => {
         </ThemeProvider>,
       );
     });
-    const image = renderer.root.findByType(Image);
-    expect(image.props.resizeMethod).toBe('resize');
-    expect(image.props.fadeDuration).toBe(0);
+    const image = renderer.root.findByType(FastImage);
+    expect(image.props.resizeMode).toBe('cover');
+    expect(image.props.source.cache).toBe('immutable');
     expect(image.props.source.headers).toEqual(IMAGE_HEADERS);
     await ReactTestRenderer.act(async () => renderer.unmount());
   });
@@ -431,7 +473,11 @@ describe('Details HD badge + info sheet', () => {
           <FavoritesProvider>
             <WallpaperDetailsScreen
               route={{ params: { wallpaper: wp } }}
-              navigation={{ goBack: jest.fn(), push: jest.fn(), navigate: jest.fn() }}
+              navigation={{
+                goBack: jest.fn(),
+                push: jest.fn(),
+                navigate: jest.fn(),
+              }}
             />
           </FavoritesProvider>
         </ThemeProvider>,
@@ -455,10 +501,10 @@ describe('Details HD badge + info sheet', () => {
     ).toBeGreaterThan(0);
 
     const original = renderer.root
-      .findAllByType(Image)
+      .findAllByType(FastImage)
       .find(img => img.props.source.uri.endsWith('original.jpg'));
-    expect(original.props.resizeMethod).toBe('resize');
-    expect(original.props.fadeDuration).toBe(0);
+    expect(original.props.resizeMode).toBe('cover');
+    expect(original.props.source.cache).toBe('immutable');
     expect(original.props.source.headers).toEqual(IMAGE_HEADERS);
 
     await ReactTestRenderer.act(async () => {

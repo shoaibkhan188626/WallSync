@@ -6,13 +6,10 @@ import {
   Layers,
   X,
   ExternalLink,
+  MoveHorizontal,
+  Pin,
 } from 'lucide-react-native';
-import {
-  GlassCard,
-  IconButton,
-  AppButton,
-  AppText,
-} from '../../../components';
+import { GlassCard, IconButton, AppButton, AppText } from '../../../components';
 import { WALLPAPER_TARGETS } from '../../../services/wallpaperService';
 import { detailsStyles as styles } from './detailsStyles';
 import { useReducedMotion } from '../../../hooks/useReducedMotion';
@@ -44,6 +41,8 @@ export function ApplySheet({
   setApplySheetVisible,
   theme,
   handleApplyTarget,
+  scrollMode = 'scroll',
+  onToggleScrollMode,
 }) {
   const reducedMotion = useReducedMotion();
   return (
@@ -83,9 +82,57 @@ export function ApplySheet({
             />
           </View>
 
-          <View
-            style={{ marginTop: theme.spacing.md, gap: theme.spacing.xs }}
-          >
+          {onToggleScrollMode ? (
+            <Pressable
+              onPress={onToggleScrollMode}
+              accessibilityRole="button"
+              accessibilityLabel={
+                scrollMode === 'scroll'
+                  ? 'Homescreen scrolling on. Tap to fix wallpaper in place'
+                  : 'Homescreen scrolling off, wallpaper fixed. Tap to enable scrolling'
+              }
+              style={[
+                styles.targetOption,
+                {
+                  backgroundColor: theme.colors.glass,
+                  borderColor: theme.colors.glassBorder,
+                  borderRadius: theme.radius.lg,
+                  padding: theme.spacing.md,
+                  marginTop: theme.spacing.md,
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.targetIconWrap,
+                  {
+                    backgroundColor: theme.colors.surfaceElevated,
+                    borderRadius: theme.radius.full,
+                  },
+                ]}
+              >
+                {scrollMode === 'scroll' ? (
+                  <MoveHorizontal size={18} color={theme.colors.primary} />
+                ) : (
+                  <Pin size={18} color={theme.colors.primary} />
+                )}
+              </View>
+              <View style={{ flex: 1, marginLeft: theme.spacing.sm }}>
+                <AppText variant="bodyMedium" weight="semibold">
+                  {scrollMode === 'scroll'
+                    ? 'Scrolls with homescreen'
+                    : 'Fixed in place'}
+                </AppText>
+                <AppText variant="caption" style={{ marginTop: 2 }}>
+                  {scrollMode === 'scroll'
+                    ? 'Wallpaper pans across homescreen pages. Tap to fix.'
+                    : 'Wallpaper stays still. Tap to scroll across pages.'}
+                </AppText>
+              </View>
+            </Pressable>
+          ) : null}
+
+          <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.xs }}>
             {TARGET_OPTIONS.map(({ key, label, description, icon: Icon }) => (
               <Pressable
                 key={key}
@@ -175,10 +222,7 @@ export function AttributionSheet({
           </View>
 
           {attribution.rows.map(row => (
-            <View
-              key={row.label}
-              style={{ marginTop: theme.spacing.sm }}
-            >
+            <View key={row.label} style={{ marginTop: theme.spacing.sm }}>
               <AppText variant="label">{row.label.toUpperCase()}</AppText>
               <AppText variant="caption" color="text" style={styles.sheetTitle}>
                 {row.value}
@@ -192,8 +236,8 @@ export function AttributionSheet({
               color="textSecondary"
               style={{ marginTop: theme.spacing.md }}
             >
-              This licence requires crediting the creator when the
-              wallpaper is shared or redistributed.
+              This licence requires crediting the creator when the wallpaper is
+              shared or redistributed.
             </AppText>
           )}
 
@@ -204,9 +248,7 @@ export function AttributionSheet({
                 variant="glass"
                 leftIcon={<ExternalLink size={16} color={theme.colors.text} />}
                 onPress={() =>
-                  Linking.openURL(attribution.licenceUrl).catch(
-                    () => {},
-                  )
+                  Linking.openURL(attribution.licenceUrl).catch(() => {})
                 }
               />
             )}
@@ -216,9 +258,7 @@ export function AttributionSheet({
                 variant="glass"
                 leftIcon={<ExternalLink size={16} color={theme.colors.text} />}
                 onPress={() =>
-                  Linking.openURL(
-                    attribution.attributionUrl,
-                  ).catch(() => {})
+                  Linking.openURL(attribution.attributionUrl).catch(() => {})
                 }
               />
             )}

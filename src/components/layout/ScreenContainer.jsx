@@ -12,7 +12,7 @@ export function ScreenContainer({
   style,
   scrollRef,
 }) {
-  const { theme, isDark } = useTheme();
+  const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
   const insetPadding = {
@@ -33,11 +33,7 @@ export function ScreenContainer({
         style,
       ]}
     >
-      <StatusBar
-        translucent
-        backgroundColor="transparent"
-        barStyle={isDark ? 'light-content' : 'dark-content'}
-      />
+      <StatusBar hidden translucent backgroundColor="transparent" />
       {scrollable ? (
         <ScrollView
           ref={scrollRef}

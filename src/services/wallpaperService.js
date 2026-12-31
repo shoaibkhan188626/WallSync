@@ -1,5 +1,10 @@
 import { NativeModules, PermissionsAndroid, Platform } from 'react-native';
-import { editsToNativeArgs, hasEdits, normalizeEdits } from '../utils/customization';
+import {
+  editsToNativeJson,
+  hasEdits,
+  normalizeEdits,
+} from '../utils/customization';
+import { normalizeScrollMode } from './scrollMode';
 
 export const WALLPAPER_TARGETS = { HOME: 'home', LOCK: 'lock', BOTH: 'both' };
 
@@ -35,15 +40,26 @@ export function createWallpaperService({
     return nativeModule;
   };
 
-  async function applyWallpaperFromUri(uri, target = WALLPAPER_TARGETS.BOTH, crop, edits) {
+  async function applyWallpaperFromUri(
+    uri,
+    target = WALLPAPER_TARGETS.BOTH,
+    crop,
+    edits,
+    scrollMode = 'scroll',
+  ) {
     const native = requireNative('applyWallpaper');
     if (!uri || typeof uri !== 'string') {
       throw new Error('Wallpaper URI cannot be empty.');
     }
     const c = normalizeCrop(crop);
-    const [dim, vignette, contrast, blur] = editsToNativeArgs(edits);
     return native.applyWallpaper(
-      uri, target, c.scale, c.offsetX, c.offsetY, dim, vignette, contrast, blur,
+      uri,
+      target,
+      c.scale,
+      c.offsetX,
+      c.offsetY,
+      editsToNativeJson(edits),
+      normalizeScrollMode(scrollMode),
     );
   }
 
@@ -52,7 +68,10 @@ export function createWallpaperService({
   // to public Pictures still needs WRITE_EXTERNAL_STORAGE, requested here
   // only on those versions. With edits, the native side renders the framed,
   // edited copy; without edits the original bytes are saved untouched.
-  async function saveWallpaperToGallery(uri, { title = '', provider = '', crop, edits } = {}) {
+  async function saveWallpaperToGallery(
+    uri,
+    { title = '', provider = '', crop, edits } = {},
+  ) {
     if (!uri || typeof uri !== 'string') {
       throw new Error('Wallpaper URI cannot be empty.');
     }
@@ -72,14 +91,22 @@ export function createWallpaperService({
     if (hasEdits(normalizedEdits)) {
       const native = requireNative('saveEditedToGallery');
       const c = normalizeCrop(crop);
-      const [dim, vignette, contrast, blur] = editsToNativeArgs(normalizedEdits);
       return native.saveEditedToGallery(
-        uri, String(title || ''), String(provider || ''),
-        c.scale, c.offsetX, c.offsetY, dim, vignette, contrast, blur,
+        uri,
+        String(title || ''),
+        String(provider || ''),
+        c.scale,
+        c.offsetX,
+        c.offsetY,
+        editsToNativeJson(normalizedEdits),
       );
     }
     const native = requireNative('saveToGallery');
-    return native.saveToGallery(uri, String(title || ''), String(provider || ''));
+    return native.saveToGallery(
+      uri,
+      String(title || ''),
+      String(provider || ''),
+    );
   }
 
   return { applyWallpaperFromUri, saveWallpaperToGallery };

@@ -1,8 +1,12 @@
 import React, { memo, useState } from 'react';
-import { View, Image, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
 import { Heart } from 'lucide-react-native';
 import { useTheme } from '../../hooks/useTheme';
-import { IMAGE_HEADERS } from '../../utils/constants';
+import { CachedImage } from './CachedImage';
+import {
+  WALLPAPER_CATEGORIES,
+  WALLPAPER_PROVIDERS,
+} from '../../utils/constants';
 import { AppText } from './AppText';
 
 function WallpaperCardComponent({
@@ -11,6 +15,7 @@ function WallpaperCardComponent({
   onLongPress,
   isFavorite = false,
   onToggleFavorite,
+  showCategoryBadge = true,
   aspectRatio = 0.62,
   style,
 }) {
@@ -19,6 +24,15 @@ function WallpaperCardComponent({
   // Text/icons sit on the photo, so they use the overlay token
   // (light in both themes), never the surface text colour.
   const overlayText = theme.colors.overlayText;
+  const categoryId = metadata.categories?.[0] || metadata.category;
+  const categoryLabel = categoryId
+    ? WALLPAPER_CATEGORIES.find(c => c.id === categoryId)?.label ||
+      String(categoryId)
+    : null;
+  const providerLabel = source.provider
+    ? WALLPAPER_PROVIDERS.find(p => p.id === source.provider)?.label ||
+      String(source.provider)
+    : null;
 
   // Some provider preview URLs fail even though the original loads (e.g.
   // Openverse's thumbnail proxy returning HTTP 424 for Wikimedia items).
@@ -44,12 +58,12 @@ function WallpaperCardComponent({
       // behaviour is unchanged. No haptic: the codebase has no
       // Vibration precedent and the manifest declares no VIBRATE
       // permission.
-      onLongPress={
-        onLongPress ? () => onLongPress(wallpaper) : undefined
-      }
+      onLongPress={onLongPress ? () => onLongPress(wallpaper) : undefined}
       delayLongPress={350}
       accessibilityRole="button"
-      accessibilityLabel={`${metadata.title || 'Wallpaper'}${source.photographer ? ` by ${source.photographer}` : ''}${source.provider ? `, ${source.provider}` : ''}`}
+      accessibilityLabel={`${metadata.title || 'Wallpaper'}${
+        source.photographer ? ` by ${source.photographer}` : ''
+      }${source.provider ? `, ${source.provider}` : ''}`}
       accessibilityHint={
         onLongPress ? 'Long press for wallpaper options' : undefined
       }
@@ -85,11 +99,10 @@ function WallpaperCardComponent({
           scale path, and fadeDuration 0 drops the default 300ms
           fade that left recycled cards looking soft/washed while
           scrolling. Headers match Details (see IMAGE_HEADERS). */}
-      <Image
-        source={{ uri: imageUri, headers: IMAGE_HEADERS }}
+      <CachedImage
+        source={{ uri: imageUri }}
+        priority="high"
         resizeMode="cover"
-        resizeMethod="resize"
-        fadeDuration={0}
         onLoad={() => setLoadedKey(previewKey)}
         onError={() => {
           if (
@@ -117,8 +130,7 @@ function WallpaperCardComponent({
         </View>
       )}
 
-      {/* No provider badge on grid cards: the provider stays in
-          the accessibility label above and on Details. */}
+      {/* Category/provider badges live in the footer below. */}
       <View style={styles.topRow}>
         {onToggleFavorite && (
           <Pressable
@@ -172,6 +184,24 @@ function WallpaperCardComponent({
         >
           {metadata.title || 'Wallpaper'}
         </AppText>
+        {(showCategoryBadge && categoryLabel) || providerLabel ? (
+          <View style={styles.badgeRow}>
+            {showCategoryBadge && categoryLabel ? (
+              <View style={styles.badge}>
+                <AppText variant="label" color={overlayText}>
+                  {categoryLabel}
+                </AppText>
+              </View>
+            ) : null}
+            {providerLabel ? (
+              <View style={styles.badge}>
+                <AppText variant="label" color={overlayText}>
+                  {providerLabel}
+                </AppText>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     </Pressable>
   );
@@ -213,6 +243,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingTop: 30,
     paddingBottom: 10,
+  },
+  badgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  badge: {
+    backgroundColor: 'rgba(9, 11, 16, 0.58)',
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
   },
   scrimBand: {
     position: 'absolute',

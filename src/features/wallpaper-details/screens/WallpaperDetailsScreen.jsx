@@ -22,6 +22,7 @@ import { CustomizeStudio } from '../components/CustomizeStudio';
 import { InfoSheet } from '../components/InfoSheet';
 import { detailsStyles as styles } from '../components/detailsStyles';
 import { useToast } from '../hooks/useToast';
+import { useWallpaperScrollMode } from '../../../hooks/useWallpaperScrollMode';
 import { useZoomPan } from '../hooks/useZoomPan';
 import { useWallpaperApply } from '../hooks/useWallpaperApply';
 import { useDetailsSheets } from '../hooks/useDetailsSheets';
@@ -41,7 +42,10 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   // came from, when the entry point supplied it).
   const [wallpaper, setWallpaper] = useState(route.params.wallpaper);
   const [listContext, setListContext] = useState(() =>
-    normalizeDetailsListContext(route.params?.listContext, route.params.wallpaper),
+    normalizeDetailsListContext(
+      route.params?.listContext,
+      route.params.wallpaper,
+    ),
   );
   const { theme } = useTheme();
   const reducedMotion = useReducedMotion();
@@ -63,6 +67,9 @@ export function WallpaperDetailsScreen({ route, navigation }) {
   // Phase D: 'off' | 'lock' | 'home' preview overlay. Purely visual;
   // never feeds apply/download/crop state.
   const [previewMode, setPreviewMode] = useState('off');
+  const [compareOriginal, setCompareOriginal] = useState(false);
+  const [cropZoom, setCropZoom] = useState(1);
+  const { scrollMode, toggleScrollMode } = useWallpaperScrollMode();
 
   const { statusMessage, statusTone, toastOpacity, showStatus } = useToast();
   const contentFadeAnim = useRef(new Animated.Value(1)).current;
@@ -149,6 +156,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     currentCrop: zoom.currentCrop,
     showStatus,
     onApplyStart: () => setSheet('apply', false),
+    scrollMode,
   });
 
   const liked = isFavorite(wallpaper.id);
@@ -181,6 +189,8 @@ export function WallpaperDetailsScreen({ route, navigation }) {
     setPreviewLoaded(false);
     setPreviewFailed(false);
     setEdits(DEFAULT_EDITS);
+    setCompareOriginal(false);
+    setCropZoom(1);
     setPreviewMode('off');
     resetSheets();
     setHudVisible(true);
@@ -270,11 +280,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         { backgroundColor: metadata.dominantColor || theme.colors.background },
       ]}
     >
-      <StatusBar
-        translucent
-        backgroundColor="transparent"
-        barStyle="light-content"
-      />
+      <StatusBar hidden translucent backgroundColor="transparent" />
 
       <WallpaperViewer
         panResponder={zoom.panResponder}
@@ -284,7 +290,7 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         translateYAnim={zoom.translateYAnim}
         scaleAnim={zoom.scaleAnim}
         source={source}
-        edits={edits}
+        edits={compareOriginal ? DEFAULT_EDITS : edits}
         fullLoaded={fullLoaded}
         fullFailed={fullFailed}
         previewLoaded={previewLoaded}
@@ -305,75 +311,85 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         screenHeight={screenHeight}
       />
 
-      <DetailsTopBar
-        hudVisible={hudVisible}
-        hudOpacity={hudOpacity}
-        insets={insets}
-        theme={theme}
-        navigation={navigation}
-        listContext={listContext}
-        goToNeighbour={goToNeighbour}
-        liked={liked}
-        isReady={isReady}
-        toggleFavorite={toggleFavorite}
-        wallpaper={wallpaper}
-      />
+      {!sheets.studio && (
+        <DetailsTopBar
+          hudVisible={hudVisible}
+          hudOpacity={hudOpacity}
+          insets={insets}
+          theme={theme}
+          navigation={navigation}
+          listContext={listContext}
+          goToNeighbour={goToNeighbour}
+          liked={liked}
+          isReady={isReady}
+          toggleFavorite={toggleFavorite}
+          wallpaper={wallpaper}
+          scrollMode={scrollMode}
+          onToggleScrollMode={toggleScrollMode}
+        />
+      )}
 
-      <StatusToast
-        statusMessage={statusMessage}
-        statusTone={statusTone}
-        toastOpacity={toastOpacity}
-        insets={insets}
-        theme={theme}
-        showZoomHint={zoom.showZoomHint}
-        hudVisible={hudVisible}
-        previewMode={previewMode}
-        hudOpacity={hudOpacity}
-        resetZoom={zoom.resetZoom}
-        dismissZoomHint={zoom.dismissZoomHint}
-      />
+      {!sheets.studio && (
+        <StatusToast
+          statusMessage={statusMessage}
+          statusTone={statusTone}
+          toastOpacity={toastOpacity}
+          insets={insets}
+          theme={theme}
+          showZoomHint={zoom.showZoomHint}
+          hudVisible={hudVisible}
+          previewMode={previewMode}
+          hudOpacity={hudOpacity}
+          resetZoom={zoom.resetZoom}
+          dismissZoomHint={zoom.dismissZoomHint}
+        />
+      )}
 
-      <DetailsBottomSheet
-        hudVisible={hudVisible}
-        previewMode={previewMode}
-        hudOpacity={hudOpacity}
-        screenHeight={screenHeight}
-        insets={insets}
-        theme={theme}
-        source={source}
-        dimensions={dimensions}
-        metadata={metadata}
-        photographer={photographer}
-        openPhotographer={openPhotographer}
-        applying={applying}
-        downloading={downloading}
-        primaryIconColor={primaryIconColor}
-        setApplySheetVisible={visible => setSheet('apply', visible)}
-        handleDownload={handleDownload}
-        setStudioVisible={visible => setSheet('studio', visible)}
-        edits={edits}
-        license={license}
-        setAttributionVisible={visible => setSheet('attribution', visible)}
-        wallpaper={wallpaper}
-        navigation={navigation}
-        isFavorite={isFavorite}
-        isReady={isReady}
-        toggleFavorite={toggleFavorite}
-        hdBadge={hdBadge}
-        isZoomed={zoom.isZoomed}
-        resetZoom={zoom.resetZoom}
-        setPreviewMode={setPreviewMode}
-        setInfoVisible={visible => setSheet('info', visible)}
-        handleShare={handleShare}
-        sharing={sharing}
-        setPickerVisible={visible => setSheet('picker', visible)}
-      />
+      {!sheets.studio && (
+        <DetailsBottomSheet
+          hudVisible={hudVisible}
+          previewMode={previewMode}
+          hudOpacity={hudOpacity}
+          screenHeight={screenHeight}
+          insets={insets}
+          theme={theme}
+          source={source}
+          dimensions={dimensions}
+          metadata={metadata}
+          photographer={photographer}
+          openPhotographer={openPhotographer}
+          applying={applying}
+          downloading={downloading}
+          primaryIconColor={primaryIconColor}
+          setApplySheetVisible={visible => setSheet('apply', visible)}
+          handleDownload={handleDownload}
+          setStudioVisible={visible => setSheet('studio', visible)}
+          edits={edits}
+          license={license}
+          setAttributionVisible={visible => setSheet('attribution', visible)}
+          wallpaper={wallpaper}
+          navigation={navigation}
+          isFavorite={isFavorite}
+          isReady={isReady}
+          toggleFavorite={toggleFavorite}
+          hdBadge={hdBadge}
+          isZoomed={zoom.isZoomed}
+          resetZoom={zoom.resetZoom}
+          setPreviewMode={setPreviewMode}
+          setInfoVisible={visible => setSheet('info', visible)}
+          handleShare={handleShare}
+          sharing={sharing}
+          setPickerVisible={visible => setSheet('picker', visible)}
+        />
+      )}
 
       <ApplySheet
         applySheetVisible={sheets.apply}
         setApplySheetVisible={visible => setSheet('apply', visible)}
         theme={theme}
         handleApplyTarget={handleApplyTarget}
+        scrollMode={scrollMode}
+        onToggleScrollMode={toggleScrollMode}
       />
 
       <AttributionSheet
@@ -403,6 +419,14 @@ export function WallpaperDetailsScreen({ route, navigation }) {
         edits={edits}
         updateEdit={updateEdit}
         setEdits={setEdits}
+        compareOriginal={compareOriginal}
+        onCompareChange={setCompareOriginal}
+        cropZoom={cropZoom}
+        onCropZoom={value => {
+          setCropZoom(value);
+          zoom.setCropScale(value);
+        }}
+        dimensions={dimensions}
       />
 
       <CollectionPickerModal

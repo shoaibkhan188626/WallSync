@@ -1,4 +1,10 @@
-import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   View,
   Pressable,
@@ -155,7 +161,6 @@ export function DiscoverScreen({ navigation }) {
     storage.setString(LONG_PRESS_HINT_SEEN_KEY, '1').catch(() => {});
   }, []);
 
-
   const listRef = useRef(null);
   const activeCategoryRef = useRef(selectedCategory);
   const activeFiltersRef = useRef({
@@ -281,7 +286,13 @@ export function DiscoverScreen({ navigation }) {
       refresh: true,
     });
     setRefreshing(false);
-  }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
+  }, [
+    selectedCategory,
+    selectedTone,
+    selectedColor,
+    selectedProvider,
+    loadFeed,
+  ]);
 
   // Retry after a failed / partial fetch: same selection, same
   // seed, page 1, with the refresh signal so trying again for full results
@@ -298,7 +309,13 @@ export function DiscoverScreen({ navigation }) {
       refresh: true,
     });
     setSwitchingFeed(false);
-  }, [selectedCategory, selectedTone, selectedColor, selectedProvider, loadFeed]);
+  }, [
+    selectedCategory,
+    selectedTone,
+    selectedColor,
+    selectedProvider,
+    loadFeed,
+  ]);
 
   // Retry a failed append (incl. cursor-store unavailable, where
   // the hook preserved cursor + hasMore): same page + cursor, no
@@ -435,7 +452,9 @@ export function DiscoverScreen({ navigation }) {
         </View>
         <IconButton
           icon={<SlidersHorizontal size={18} color={theme.colors.text} />}
-          accessibilityLabel={(showFilters ?? hasFilter) ? 'Hide filters' : 'Show filters'}
+          accessibilityLabel={
+            showFilters ?? hasFilter ? 'Hide filters' : 'Show filters'
+          }
           accessibilityState={{ expanded: showFilters ?? hasFilter }}
           onPress={() => setShowFilters(value => !(value ?? hasFilter))}
         />
@@ -450,21 +469,21 @@ export function DiscoverScreen({ navigation }) {
 
       {(showFilters ?? hasFilter) && (
         <>
-      <CategoryPillList
-        categories={WALLPAPER_PROVIDERS}
-        selectedId={selectedProvider}
-        onSelect={setSelectedProvider}
-        accessibilityLabelPrefix="Provider"
-        style={{ marginBottom: theme.spacing.sm }}
-      />
+          <CategoryPillList
+            categories={WALLPAPER_PROVIDERS}
+            selectedId={selectedProvider}
+            onSelect={setSelectedProvider}
+            accessibilityLabelPrefix="Provider"
+            style={{ marginBottom: theme.spacing.sm }}
+          />
 
-      <ToneColorFilter
-        tone={selectedTone}
-        onToneChange={setSelectedTone}
-        color={selectedColor}
-        onColorChange={setSelectedColor}
-        style={{ marginBottom: theme.spacing.sm }}
-      />
+          <ToneColorFilter
+            tone={selectedTone}
+            onToneChange={setSelectedTone}
+            color={selectedColor}
+            onColorChange={setSelectedColor}
+            style={{ marginBottom: theme.spacing.sm }}
+          />
         </>
       )}
 
@@ -562,8 +581,8 @@ export function DiscoverScreen({ navigation }) {
           >
             <View style={styles.badgeRow}>
               <AppText variant="caption" style={{ flex: 1 }}>
-                Tip: long-press a wallpaper for more options, like
-                applying, downloading or adding it to a collection.
+                Tip: long-press a wallpaper for more options, like applying,
+                downloading or adding it to a collection.
               </AppText>
               <Pressable
                 onPress={dismissLongPressHint}
@@ -636,6 +655,7 @@ export function DiscoverScreen({ navigation }) {
   return (
     <ScreenContainer>
       <MasonryWallpaperGrid
+        hideCategoryBadge={selectedCategory !== 'all'}
         ref={listRef}
         items={loadingInitial || switchingFeed ? [] : wallpapers}
         onScroll={handleScroll}

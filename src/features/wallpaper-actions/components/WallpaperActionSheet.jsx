@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
+import { CachedImage } from '../../../components/ui/CachedImage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   AlertCircle,
@@ -34,9 +34,9 @@ import {
   WALLPAPER_TARGETS,
 } from '../../../services/wallpaperService';
 import { shareWallpaper } from '../../../services/shareService';
+import { getWallpaperScrollMode } from '../../../services/scrollMode';
 import { recordApply } from '../../../services/historyService';
 import { DEFAULT_EDITS } from '../../../utils/customization';
-import { IMAGE_HEADERS } from '../../../utils/constants';
 import { providerLabel } from '../../../utils/attribution';
 import { photographerFromWallpaper } from '../../../utils/photographer';
 import { CollectionPickerModal } from '../../collections/components/CollectionPickerModal';
@@ -128,7 +128,14 @@ export function WallpaperActionSheet({
     setStatus({ message: `Applying to ${targetLabel}...`, tone: 'primary' });
     try {
       const targetUri = source.originalUrl || source.previewUrl;
-      await applyWallpaperFromUri(targetUri, targetKey);
+      const scrollMode = await getWallpaperScrollMode();
+      await applyWallpaperFromUri(
+        targetUri,
+        targetKey,
+        undefined,
+        undefined,
+        scrollMode,
+      );
       recordApply({
         wallpaper,
         target: targetKey,
@@ -172,9 +179,7 @@ export function WallpaperActionSheet({
   const handleToggleFavorite = () => {
     onToggleFavorite?.(wallpaper);
     setStatus({
-      message: isFavorite
-        ? 'Removed from favourites.'
-        : 'Added to favourites.',
+      message: isFavorite ? 'Removed from favourites.' : 'Added to favourites.',
       tone: 'success',
     });
   };
@@ -275,11 +280,17 @@ export function WallpaperActionSheet({
                 ? theme.colors.danger
                 : theme.colors.primary
             }
-            fill={key === 'favorite' && filled ? theme.colors.danger : 'transparent'}
+            fill={
+              key === 'favorite' && filled ? theme.colors.danger : 'transparent'
+            }
           />
         )}
       </View>
-      <AppText variant="bodyMedium" weight="semibold" style={styles.actionLabel}>
+      <AppText
+        variant="bodyMedium"
+        weight="semibold"
+        style={styles.actionLabel}
+      >
         {label}
       </AppText>
       {chevron && <ChevronRight size={16} color={theme.colors.textSecondary} />}
@@ -311,21 +322,26 @@ export function WallpaperActionSheet({
               testID="wallpaper-action-sheet"
             >
               <View style={styles.header}>
-                <Image
-                  source={{ uri: source.previewUrl, headers: IMAGE_HEADERS }}
+                <CachedImage
+                  source={{ uri: source.previewUrl }}
                   resizeMode="cover"
-                  resizeMethod="resize"
-                  fadeDuration={0}
                   style={[
                     styles.thumbnail,
-                    { backgroundColor: metadata.dominantColor || theme.colors.surfaceElevated },
+                    {
+                      backgroundColor:
+                        metadata.dominantColor || theme.colors.surfaceElevated,
+                    },
                   ]}
                 />
                 <View style={styles.headerText}>
                   <AppText variant="subheading" numberOfLines={2}>
                     {metadata.title}
                   </AppText>
-                  <AppText variant="caption" numberOfLines={1} style={{ marginTop: 2 }}>
+                  <AppText
+                    variant="caption"
+                    numberOfLines={1}
+                    style={{ marginTop: 2 }}
+                  >
                     {`${providerName} · ${source.photographer}`}
                   </AppText>
                 </View>
@@ -346,7 +362,10 @@ export function WallpaperActionSheet({
                     <AppText
                       variant="label"
                       color="primary"
-                      style={{ marginTop: theme.spacing.sm, letterSpacing: 1.1 }}
+                      style={{
+                        marginTop: theme.spacing.sm,
+                        letterSpacing: 1.1,
+                      }}
                     >
                       SET WALLPAPER AS
                     </AppText>
@@ -365,16 +384,16 @@ export function WallpaperActionSheet({
               </ScrollView>
 
               {status && (
-                <View
-                  accessibilityLiveRegion="polite"
-                  style={styles.statusRow}
-                >
+                <View accessibilityLiveRegion="polite" style={styles.statusRow}>
                   {status.tone === 'danger' ? (
                     <AlertCircle size={16} color={theme.colors.danger} />
                   ) : status.tone === 'success' ? (
                     <Check size={16} color={theme.colors.success} />
                   ) : (
-                    <ActivityIndicator size="small" color={theme.colors.primary} />
+                    <ActivityIndicator
+                      size="small"
+                      color={theme.colors.primary}
+                    />
                   )}
                   <AppText
                     variant="caption"
@@ -382,8 +401,8 @@ export function WallpaperActionSheet({
                       status.tone === 'danger'
                         ? 'danger'
                         : status.tone === 'success'
-                          ? 'success'
-                          : 'textSecondary'
+                        ? 'success'
+                        : 'textSecondary'
                     }
                     weight="semibold"
                     style={{ marginLeft: 8, flex: 1 }}

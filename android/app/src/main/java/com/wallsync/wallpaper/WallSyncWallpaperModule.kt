@@ -22,7 +22,7 @@ import kotlinx.coroutines.sync.withLock
  * Thin React Native bridge over [WallpaperEngine].
  * JS contract (src/services/wallpaperService.js):
  *  applyWallpaper(uri, target, cropScale, cropOffsetX, cropOffsetY,
- *                 dim, vignette, contrast, blur) -> true
+ *                 editsJson, scrollMode) -> true
  *  saveToGallery(sourceUri, title, provider) -> saved URI string
  *  saveEditedToGallery(uri, title, provider, crop..., edits...) -> URI string
  */
@@ -58,10 +58,8 @@ class WallSyncWallpaperModule(
     cropScale: Double,
     cropOffsetX: Double,
     cropOffsetY: Double,
-    dim: Double,
-    vignette: Double,
-    contrast: Double,
-    blur: Double,
+    editsJson: String,
+    scrollMode: String,
     promise: Promise
   ) {
     runLocked(promise, "APPLY_FAILED") {
@@ -70,10 +68,16 @@ class WallSyncWallpaperModule(
         sourceUri,
         target,
         WallpaperEngine.Crop.of(cropScale, cropOffsetX, cropOffsetY),
-        WallpaperEngine.Edits.of(dim, vignette, contrast, blur)
+        WallpaperEngine.Edits.fromJson(editsJson),
+        scrollMode
       )
       true
     }
+  }
+
+  @ReactMethod
+  fun setWallpaperScrollMode(mode: String) {
+    WallpaperEngine.setScrollMode(reactApplicationContext, mode)
   }
 
   @ReactMethod
@@ -91,10 +95,7 @@ class WallSyncWallpaperModule(
     cropScale: Double,
     cropOffsetX: Double,
     cropOffsetY: Double,
-    dim: Double,
-    vignette: Double,
-    contrast: Double,
-    blur: Double,
+    editsJson: String,
     promise: Promise
   ) {
     runLocked(promise, "SAVE_FAILED") {
@@ -104,7 +105,7 @@ class WallSyncWallpaperModule(
         title,
         provider,
         WallpaperEngine.Crop.of(cropScale, cropOffsetX, cropOffsetY),
-        WallpaperEngine.Edits.of(dim, vignette, contrast, blur)
+        WallpaperEngine.Edits.fromJson(editsJson)
       )
     }
   }

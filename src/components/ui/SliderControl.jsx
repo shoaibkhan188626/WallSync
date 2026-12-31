@@ -13,6 +13,7 @@ export function SliderControl({
   step = 0.01,
   formatValue,
   onChange,
+  compact = false,
 }) {
   const { theme } = useTheme();
   const [trackWidth, setTrackWidth] = useState(0);
@@ -35,8 +36,10 @@ export function SliderControl({
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: evt => onChange(valueFromLocation(evt.nativeEvent.locationX)),
-      onPanResponderMove: evt => onChange(valueFromLocation(evt.nativeEvent.locationX)),
+      onPanResponderGrant: evt =>
+        onChange(valueFromLocation(evt.nativeEvent.locationX)),
+      onPanResponderMove: evt =>
+        onChange(valueFromLocation(evt.nativeEvent.locationX)),
     }),
   ).current;
 
@@ -44,7 +47,7 @@ export function SliderControl({
   const display = formatValue ? formatValue(value) : String(value);
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, compact && styles.wrapCompact]}>
       <View style={styles.labelRow}>
         <AppText variant="caption" weight="semibold">
           {label}
@@ -72,12 +75,16 @@ export function SliderControl({
           widthRef.current = event.nativeEvent.layout.width;
           setTrackWidth(event.nativeEvent.layout.width);
         }}
-        style={styles.touchArea}
+        style={[styles.touchArea, compact && styles.touchAreaCompact]}
       >
+        >
         <View
           style={[
             styles.track,
-            { backgroundColor: theme.colors.glassBorder, borderRadius: theme.radius.full },
+            {
+              backgroundColor: theme.colors.glassBorder,
+              borderRadius: theme.radius.full,
+            },
           ]}
         >
           <View
@@ -109,6 +116,8 @@ export function SliderControl({
 
 const styles = StyleSheet.create({
   wrap: { marginTop: 14 },
+  wrapCompact: { marginTop: 6 },
+  touchAreaCompact: { height: 36 },
   labelRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

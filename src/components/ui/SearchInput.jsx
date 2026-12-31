@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { View, TextInput, Pressable, StyleSheet } from 'react-native';
 import { Search, X } from 'lucide-react-native';
 import { useTheme } from '../../hooks/useTheme';
@@ -18,6 +18,7 @@ export function SearchInput({
 }) {
   const { theme, isDark } = useTheme();
   const [isFocused, setIsFocused] = useState(false);
+  const inputRef = useRef(null);
 
   const handleClear = () => {
     if (onClear) {
@@ -48,6 +49,7 @@ export function SearchInput({
   const inner = (
     <>
       <View
+        pointerEvents="none"
         style={[
           styles.iconWell,
           {
@@ -64,6 +66,7 @@ export function SearchInput({
       </View>
 
       <TextInput
+        ref={inputRef}
         value={value}
         onChangeText={onChangeText}
         onSubmitEditing={onSubmitEditing}
@@ -121,7 +124,18 @@ export function SearchInput({
     );
   }
 
-  return <View style={containerStyle}>{inner}</View>;
+  // Whole bar is the tap target: taps on the icon, padding or
+  // border focus the input instead of doing nothing (previously
+  // only the narrow text line itself was tappable, so focusing
+  // took 3-4 taps).
+  return (
+    <Pressable
+      onPress={() => inputRef.current?.focus()}
+      style={containerStyle}
+    >
+      {inner}
+    </Pressable>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -143,6 +157,7 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     marginLeft: 10,
+    minHeight: 48,
     paddingVertical: 0,
     includeFontPadding: false,
   },

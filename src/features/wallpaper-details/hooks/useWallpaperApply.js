@@ -18,6 +18,7 @@ export function useWallpaperApply({
   currentCrop,
   showStatus,
   onApplyStart,
+  scrollMode = 'scroll',
 }) {
   const [applying, setApplying] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -32,7 +33,13 @@ export function useWallpaperApply({
     try {
       const targetUri = source.originalUrl || source.previewUrl;
       const crop = currentCrop();
-      await applyWallpaperFromUri(targetUri, targetKey, crop, edits);
+      await applyWallpaperFromUri(
+        targetUri,
+        targetKey,
+        crop,
+        edits,
+        scrollMode,
+      );
       // Phase A history: fire-and-forget, never block the apply result.
       recordApply({
         wallpaper,

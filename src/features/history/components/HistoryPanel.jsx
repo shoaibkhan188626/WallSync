@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
-import { View, Image, Pressable, StyleSheet } from 'react-native';
+import { View, Pressable, StyleSheet } from 'react-native';
+import { CachedImage } from '../../../components/ui/CachedImage';
 import { useFocusEffect } from '@react-navigation/native';
 import { History, Undo2 } from 'lucide-react-native';
 import { useTheme } from '../../../hooks/useTheme';
@@ -40,42 +41,44 @@ export function HistoryPanel() {
     }, [refresh]),
   );
 
-  const reapply = useCallback(
-    async (entry, { isUndo = false } = {}) => {
-      setBusyId(entry.id || entry.url);
-      setMessage('');
-      try {
-        await applyWallpaperFromUri(entry.url, entry.target, entry.crop, entry.edits);
-        // Recorded as a fresh head, so undo-of-undo returns here.
-        const next = await recordApply({
-          wallpaper: entry.wallpaper,
-          wallpaperId: entry.wallpaperId,
-          url: entry.url,
-          previewUrl: entry.previewUrl,
-          title: entry.title,
-          provider: entry.provider,
-          target: entry.target,
-          crop: entry.crop,
-          edits: entry.edits,
-          // Undo restores the previous entry as-is: keep its
-          // origin so a title-less rotation entry still reads
-          // "Auto-rotation wallpaper", not generic "Wallpaper".
-          origin: isUndo ? entry.origin : 'manual',
-        });
-        setEntries(next);
-        setMessage(
-          isUndo
-            ? 'Previous wallpaper restored.'
-            : `Reapplied to ${TARGET_LABELS[entry.target] || 'Home & Lock'}.`,
-        );
-      } catch (error) {
-        setMessage(error?.message || 'Failed to apply wallpaper.');
-      } finally {
-        setBusyId(null);
-      }
-    },
-    [],
-  );
+  const reapply = useCallback(async (entry, { isUndo = false } = {}) => {
+    setBusyId(entry.id || entry.url);
+    setMessage('');
+    try {
+      await applyWallpaperFromUri(
+        entry.url,
+        entry.target,
+        entry.crop,
+        entry.edits,
+      );
+      // Recorded as a fresh head, so undo-of-undo returns here.
+      const next = await recordApply({
+        wallpaper: entry.wallpaper,
+        wallpaperId: entry.wallpaperId,
+        url: entry.url,
+        previewUrl: entry.previewUrl,
+        title: entry.title,
+        provider: entry.provider,
+        target: entry.target,
+        crop: entry.crop,
+        edits: entry.edits,
+        // Undo restores the previous entry as-is: keep its
+        // origin so a title-less rotation entry still reads
+        // "Auto-rotation wallpaper", not generic "Wallpaper".
+        origin: isUndo ? entry.origin : 'manual',
+      });
+      setEntries(next);
+      setMessage(
+        isUndo
+          ? 'Previous wallpaper restored.'
+          : `Reapplied to ${TARGET_LABELS[entry.target] || 'Home & Lock'}.`,
+      );
+    } catch (error) {
+      setMessage(error?.message || 'Failed to apply wallpaper.');
+    } finally {
+      setBusyId(null);
+    }
+  }, []);
 
   const undoTarget = undoHistoryTarget(entries);
 
@@ -98,8 +101,8 @@ export function HistoryPanel() {
           color="textSecondary"
           style={{ marginTop: theme.spacing.sm }}
         >
-          Nothing here yet. Wallpapers you apply — manually or by
-          auto-rotation — will show up here so you can go back to them.
+          Nothing here yet. Wallpapers you apply — manually or by auto-rotation
+          — will show up here so you can go back to them.
         </AppText>
       ) : (
         <>
@@ -107,7 +110,9 @@ export function HistoryPanel() {
             title="Undo last change"
             variant="glass"
             disabled={!undoTarget || Boolean(busyId)}
-            loading={Boolean(busyId) && busyId === (undoTarget?.id || undoTarget?.url)}
+            loading={
+              Boolean(busyId) && busyId === (undoTarget?.id || undoTarget?.url)
+            }
             leftIcon={<Undo2 size={16} color={theme.colors.text} />}
             onPress={() => undoTarget && reapply(undoTarget, { isUndo: true })}
             style={{ marginTop: theme.spacing.md }}
@@ -145,7 +150,7 @@ export function HistoryPanel() {
                   index > 0 && { marginTop: theme.spacing.sm },
                 ]}
               >
-                <Image
+                <CachedImage
                   source={{ uri: entry.previewUrl }}
                   resizeMode="cover"
                   style={[
@@ -157,7 +162,11 @@ export function HistoryPanel() {
                   ]}
                 />
                 <View style={[styles.flex, { marginLeft: theme.spacing.sm }]}>
-                  <AppText variant="caption" weight="semibold" numberOfLines={1}>
+                  <AppText
+                    variant="caption"
+                    weight="semibold"
+                    numberOfLines={1}
+                  >
                     {title}
                     {index === 0 ? '  ·  current' : ''}
                   </AppText>

@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
+import android.graphics.Rect
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -33,6 +34,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import kotlin.math.max
+import org.json.JSONObject
 
 /**
  * Shared native wallpaper engine used by the React Native module and the
@@ -67,11 +69,39 @@ internal object WallpaperEngine {
     val dim: Float = 0f,
     val vignette: Float = 0f,
     val contrast: Float = 1f,
-    val blur: Float = 0f
+    val blur: Float = 0f,
+    val exposure: Float = 0f,
+    val brightness: Float = 0f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val saturation: Float = 1f,
+    val vibrance: Float = 0f,
+    val temperature: Float = 0f,
+    val hue: Float = 0f,
+    val sharpness: Float = 0f,
+    val fade: Float = 0f,
+    val dehaze: Float = 0f,
+    val whites: Float = 0f,
+    val blacks: Float = 0f,
+    val tint: Float = 0f,
+    val cropZoom: Float = 1f,
+    val filter: String = "none"
   ) {
     val isEmpty: Boolean
       get() = dim <= 0.001f && vignette <= 0.001f &&
-        kotlin.math.abs(contrast - 1f) <= 0.001f && blur <= 0.001f
+        kotlin.math.abs(contrast - 1f) <= 0.001f && blur <= 0.001f &&
+        kotlin.math.abs(exposure) <= 0.001f &&
+        kotlin.math.abs(brightness) <= 0.001f &&
+        kotlin.math.abs(highlights) <= 0.001f &&
+        kotlin.math.abs(shadows) <= 0.001f &&
+        kotlin.math.abs(saturation - 1f) <= 0.001f &&
+        kotlin.math.abs(vibrance) <= 0.001f &&
+        kotlin.math.abs(temperature) <= 0.001f &&
+        kotlin.math.abs(hue) <= 0.001f && sharpness <= 0.001f &&
+        fade <= 0.001f && dehaze <= 0.001f &&
+        kotlin.math.abs(whites) <= 0.001f &&
+        kotlin.math.abs(blacks) <= 0.001f &&
+        kotlin.math.abs(tint) <= 0.001f
 
     companion object {
       fun of(dim: Double, vignette: Double, contrast: Double, blur: Double) = Edits(
@@ -80,14 +110,74 @@ internal object WallpaperEngine {
         contrast.coerceIn(0.5, 1.5).toFloat(),
         blur.coerceIn(0.0, 25.0).toFloat()
       )
+
+      /** Full edit set as JSON from JS (editsToNativeJson). */
+      fun fromJson(json: String?): Edits {
+        if (json.isNullOrBlank()) return Edits()
+        val o = try {
+          JSONObject(json)
+        } catch (_: Exception) {
+          return Edits()
+        }
+        fun f(name: String, fallback: Double, min: Double, max: Double): Float =
+          o.optDouble(name, fallback).coerceIn(min, max).toFloat()
+        return Edits(
+          dim = f("dim", 0.0, 0.0, 0.85),
+          vignette = f("vignette", 0.0, 0.0, 0.85),
+          contrast = f("contrast", 1.0, 0.5, 1.5),
+          blur = f("blur", 0.0, 0.0, 25.0),
+          exposure = f("exposure", 0.0, -1.0, 1.0),
+          brightness = f("brightness", 0.0, -0.5, 0.5),
+          highlights = f("highlights", 0.0, -1.0, 1.0),
+          shadows = f("shadows", 0.0, -1.0, 1.0),
+          saturation = f("saturation", 1.0, 0.0, 2.0),
+          vibrance = f("vibrance", 0.0, -1.0, 1.0),
+          temperature = f("temperature", 0.0, -1.0, 1.0),
+          hue = f("hue", 0.0, -180.0, 180.0),
+          sharpness = f("sharpness", 0.0, 0.0, 1.0),
+          fade = f("fade", 0.0, 0.0, 1.0),
+          dehaze = f("dehaze", 0.0, 0.0, 1.0),
+          whites = f("whites", 0.0, -1.0, 1.0),
+          blacks = f("blacks", 0.0, -1.0, 1.0),
+          tint = f("tint", 0.0, -1.0, 1.0),
+          cropZoom = f("cropZoom", 1.0, 1.0, 2.5),
+          filter = o.optString("filter", "none")
+        )
+      }
     }
   }
+
+  const val SCROLL_MODE_SCROLL = "scroll"
+  const val SCROLL_MODE_FIXED = "fixed"
+  private const val PREFS_NAME = "wallsync_wallpaper"
+  private const val PREF_SCROLL_MODE = "scroll_mode"
+
+  fun setScrollMode(context: Context, mode: String) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(
+        PREF_SCROLL_MODE,
+        if (mode == SCROLL_MODE_FIXED) SCROLL_MODE_FIXED else SCROLL_MODE_SCROLL
+      )
+      .apply()
+  }
+
+  fun getScrollMode(context: Context): String =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(PREF_SCROLL_MODE, SCROLL_MODE_SCROLL) ?: SCROLL_MODE_SCROLL
 
   // -------------------------------------------------------------------------
   // Apply
   // -------------------------------------------------------------------------
 
-  fun applyWallpaper(context: Context, sourceUri: String, target: String, crop: Crop, edits: Edits) {
+  fun applyWallpaper(
+    context: Context,
+    sourceUri: String,
+    target: String,
+    crop: Crop,
+    edits: Edits,
+    scrollMode: String? = null
+  ) {
     val flags = resolveTargetFlags(target)
     val wallpaperManager = WallpaperManager.getInstance(context)
     checkWallpaperAllowed(wallpaperManager)
@@ -102,12 +192,23 @@ internal object WallpaperEngine {
       // the home screen even from a sharp original. Suggesting the
       // same dimensions we render keeps the system's own scaling
       // out of the path. Capped for memory (see resolveRenderSize).
-      val (renderWidth, renderHeight) = resolveRenderSize(
-        screenWidth,
-        screenHeight,
-        wallpaperManager.desiredMinimumWidth,
-        wallpaperManager.desiredMinimumHeight
-      )
+      // Homescreen scroll mode: 'scroll' renders at the
+      // launcher's desired (wider) size so it pans across
+      // pages; 'fixed' renders exactly screen-size and passes
+      // a full-frame visible-crop hint so launchers keep it
+      // still. Some launchers ignore both hints — that part
+      // is ultimately the launcher's call.
+      val fixed = (scrollMode ?: getScrollMode(context)) == SCROLL_MODE_FIXED
+      val (renderWidth, renderHeight) = if (fixed) {
+        screenWidth to screenHeight
+      } else {
+        resolveRenderSize(
+          screenWidth,
+          screenHeight,
+          wallpaperManager.desiredMinimumWidth,
+          wallpaperManager.desiredMinimumHeight
+        )
+      }
       try {
         wallpaperManager.suggestDesiredDimensions(renderWidth, renderHeight)
       } catch (_: Exception) {
@@ -115,7 +216,8 @@ internal object WallpaperEngine {
       val framed = renderFramed(context, imageFile, renderWidth, renderHeight, crop, edits)
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-          wallpaperManager.setBitmap(framed, null, true, flags)
+          val cropHint = if (fixed) Rect(0, 0, renderWidth, renderHeight) else null
+          wallpaperManager.setBitmap(framed, cropHint, true, flags)
         } else {
           wallpaperManager.setBitmap(framed)
         }
@@ -324,13 +426,42 @@ internal object WallpaperEngine {
     if (edits.isEmpty) return source
 
     val blurred = if (edits.blur > 0.01f) blurBitmap(source, edits.blur) else source
-    val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    var output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(output)
 
-    // out = (contrast * (in - 127.5) + 127.5) * (1 - dim)
-    val scale = edits.contrast * (1f - edits.dim)
-    val translate = 127.5f * (1f - edits.contrast) * (1f - edits.dim)
-    val matrix = ColorMatrix(
+    // Compose one colour matrix: saturation -> hue -> temperature/
+    // tint gains -> exposure/brightness/contrast/dim/fade.
+    val matrix = ColorMatrix()
+    val saturationMatrix = ColorMatrix().apply { setSaturation(edits.saturation) }
+    matrix.postConcat(saturationMatrix)
+    if (kotlin.math.abs(edits.hue) > 0.001f) {
+      for (channel in 0..2) {
+        val hueMatrix = ColorMatrix().apply { setRotate(channel, edits.hue) }
+        matrix.postConcat(hueMatrix)
+      }
+    }
+    val tempR = 1f + edits.temperature * 0.18f
+    val tempB = 1f - edits.temperature * 0.18f
+    val tintG = 1f - edits.tint * 0.12f
+    val tintRB = 1f + edits.tint * 0.06f
+    val gainMatrix = ColorMatrix(
+      floatArrayOf(
+        tempR * tintRB, 0f, 0f, 0f, 0f,
+        0f, tintG, 0f, 0f, 0f,
+        0f, 0f, tempB * tintRB, 0f, 0f,
+        0f, 0f, 0f, 1f, 0f
+      )
+    )
+    matrix.postConcat(gainMatrix)
+    val exposureGain = Math.pow(2.0, edits.exposure.toDouble()).toFloat()
+    val fadeScale = 1f - edits.fade * 0.45f
+    val scale = edits.contrast * (1f - edits.dim) * exposureGain * fadeScale
+    val translate = (
+      127.5f * (1f - edits.contrast) +
+        edits.brightness * 255f +
+        edits.fade * 42f
+      ) * (1f - edits.dim)
+    val lightMatrix = ColorMatrix(
       floatArrayOf(
         scale, 0f, 0f, 0f, translate,
         0f, scale, 0f, 0f, translate,
@@ -338,6 +469,8 @@ internal object WallpaperEngine {
         0f, 0f, 0f, 1f, 0f
       )
     )
+    matrix.postConcat(lightMatrix)
+
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
       colorFilter = ColorMatrixColorFilter(matrix)
     }
@@ -346,7 +479,24 @@ internal object WallpaperEngine {
       blurred.recycle()
     }
 
+    // Per-pixel tone stage: highlights/shadows/whites/blacks/
+    // dehaze/vibrance are curves, not linear matrix ops.
+    if (
+      kotlin.math.abs(edits.highlights) > 0.001f ||
+      kotlin.math.abs(edits.shadows) > 0.001f ||
+      kotlin.math.abs(edits.whites) > 0.001f ||
+      kotlin.math.abs(edits.blacks) > 0.001f ||
+      edits.dehaze > 0.001f ||
+      kotlin.math.abs(edits.vibrance) > 0.001f
+    ) {
+      output = applyToneCurve(output, edits)
+    }
+    if (edits.sharpness > 0.001f) {
+      output = applySharpen(output, edits.sharpness)
+    }
+
     if (edits.vignette > 0.001f) {
+      val vignetteCanvas = Canvas(output)
       val radius = max(source.width, source.height) * 0.75f
       val edgeAlpha = (edits.vignette * 255f).toInt().coerceIn(0, 255)
       val gradient = RadialGradient(
@@ -356,8 +506,88 @@ internal object WallpaperEngine {
         Shader.TileMode.CLAMP
       )
       val vignettePaint = Paint().apply { shader = gradient }
-      canvas.drawRect(0f, 0f, source.width.toFloat(), source.height.toFloat(), vignettePaint)
+      vignetteCanvas.drawRect(
+        0f, 0f, source.width.toFloat(), source.height.toFloat(), vignettePaint
+      )
     }
+    return output
+  }
+
+  private fun applyToneCurve(source: Bitmap, edits: Edits): Bitmap {
+    val width = source.width
+    val height = source.height
+    val pixels = IntArray(width * height)
+    source.getPixels(pixels, 0, width, 0, 0, width, height)
+    for (i in pixels.indices) {
+      val pixel = pixels[i]
+      var r = Color.red(pixel) / 255f
+      var g = Color.green(pixel) / 255f
+      var b = Color.blue(pixel) / 255f
+      val avg = (r + g + b) / 3f
+      if (kotlin.math.abs(edits.vibrance) > 0.001f) {
+        val strength = edits.vibrance * 0.6f *
+          (1f - kotlin.math.abs(avg - 0.5f) * 2f).coerceIn(0f, 1f)
+        r += (r - avg) * strength
+        g += (g - avg) * strength
+        b += (b - avg) * strength
+      }
+      fun tone(xIn: Float): Float {
+        var x = xIn
+        x += edits.shadows * 0.25f * (1f - x) * (1f - x)
+        x += edits.highlights * 0.25f * x * x
+        x += edits.blacks * 0.15f * (1f - x)
+        x += edits.whites * 0.15f * x
+        if (edits.dehaze > 0.001f) {
+          x = (x - 0.5f) * (1f + edits.dehaze * 0.6f) + 0.5f -
+            edits.dehaze * 0.03f
+        }
+        return x.coerceIn(0f, 1f)
+      }
+      pixels[i] = Color.argb(
+        Color.alpha(pixel),
+        (tone(r) * 255f).toInt(),
+        (tone(g) * 255f).toInt(),
+        (tone(b) * 255f).toInt()
+      )
+    }
+    val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    output.setPixels(pixels, 0, width, 0, 0, width, height)
+    source.recycle()
+    return output
+  }
+
+  /** 3x3 unsharp-style sharpen; amount scales the centre weight. */
+  private fun applySharpen(source: Bitmap, sharpness: Float): Bitmap {
+    val width = source.width
+    val height = source.height
+    if (width < 3 || height < 3) return source
+    val pixels = IntArray(width * height)
+    source.getPixels(pixels, 0, width, 0, 0, width, height)
+    val out = pixels.copyOf()
+    val amount = sharpness * 1.5f
+    for (y in 1 until height - 1) {
+      for (x in 1 until width - 1) {
+        val idx = y * width + x
+        val center = pixels[idx]
+        val neighbours = intArrayOf(
+          pixels[idx - width], pixels[idx + width],
+          pixels[idx - 1], pixels[idx + 1]
+        )
+        fun channel(shift: Int): Int {
+          val c = (center shr shift) and 0xFF
+          var sum = 0
+          for (n in neighbours) sum += (n shr shift) and 0xFF
+          val blurredAvg = sum / 4f
+          return (c + (c - blurredAvg) * amount).toInt().coerceIn(0, 255)
+        }
+        out[idx] = Color.argb(
+          Color.alpha(center), channel(16), channel(8), channel(0)
+        )
+      }
+    }
+    val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    output.setPixels(out, 0, width, 0, 0, width, height)
+    source.recycle()
     return output
   }
 

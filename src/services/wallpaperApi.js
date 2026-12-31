@@ -1,4 +1,5 @@
 import { apiRequest } from './apiClient';
+import { cachedFeedQuery, FEED_STALE_TIMES } from './queryClient';
 import { MOCK_WALLPAPERS } from './mockWallpapers';
 import {
   clampPage,
@@ -512,38 +513,47 @@ export async function fetchDiscoverWallpapers({
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
   seed = normalizeSeed(seed);
-  return fetchFeed({
-    path: '/v1/discover',
-    requestCursor: cursor,
-    params: () =>
-      buildFilterParams({
-        category,
-        provider,
-        tone,
-        color,
-        seed,
+  return cachedFeedQuery({
+    queryKey: [
+      'discover',
+      { category, provider, tone, color, page, pageSize, seed, cursor },
+    ],
+    staleTime: FEED_STALE_TIMES.discover,
+    forceRefresh: Boolean(refresh) && !cursor,
+    queryFn: () =>
+      fetchFeed({
+        path: '/v1/discover',
+        requestCursor: cursor,
+        params: () =>
+          buildFilterParams({
+            category,
+            provider,
+            tone,
+            color,
+            seed,
+            page,
+            pageSize,
+            cursor,
+            // Replace-only: an append continuation never refreshes.
+            refresh: Boolean(refresh) && !cursor,
+          }),
+        timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
         page,
-        pageSize,
-        cursor,
-        // Replace-only: an append continuation never refreshes.
-        refresh: Boolean(refresh) && !cursor,
+        // Offline refresh should still visibly change the feed. With a
+        // tone/colour filter active there is no honest mock fallback
+        // (samples are not tone/colour classified), so stay empty and
+        // let the warning banner explain instead of showing unfiltered
+        // samples as if they matched. Same for a provider filter:
+        // offline samples are relabelled source.provider='mock'
+        // (mockWallpapers asOfflineSample) precisely because their
+        // origin is unverified, so none of them can honestly be
+        // shown as a selected provider's results. Stay empty; the
+        // fetch-failed empty state explains and offers retry.
+        fallbackItems: () =>
+          page === 1 && tone === 'all' && !color && provider === 'all'
+            ? seededShuffle(filterMockCatalog({ category, provider }), seed)
+            : [],
       }),
-    timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
-    page,
-    // Offline refresh should still visibly change the feed. With a
-    // tone/colour filter active there is no honest mock fallback
-    // (samples are not tone/colour classified), so stay empty and
-    // let the warning banner explain instead of showing unfiltered
-    // samples as if they matched. Same for a provider filter:
-    // offline samples are relabelled source.provider='mock'
-    // (mockWallpapers asOfflineSample) precisely because their
-    // origin is unverified, so none of them can honestly be
-    // shown as a selected provider's results. Stay empty; the
-    // fetch-failed empty state explains and offers retry.
-    fallbackItems: () =>
-      page === 1 && tone === 'all' && !color && provider === 'all'
-        ? seededShuffle(filterMockCatalog({ category, provider }), seed)
-        : [],
   });
 }
 
@@ -565,30 +575,39 @@ export async function searchRemoteWallpapers({
   color = normalizeColor(color);
   page = clampPage(page);
   pageSize = clampPageSize(pageSize);
-  return fetchFeed({
-    path: '/v1/search',
-    requestCursor: cursor,
-    params: () =>
-      buildFilterParams({
-        query,
-        category,
-        provider,
-        tone,
-        color,
+  return cachedFeedQuery({
+    queryKey: [
+      'search',
+      { query, category, provider, tone, color, page, pageSize, cursor },
+    ],
+    staleTime: FEED_STALE_TIMES.search,
+    forceRefresh: Boolean(refresh) && !cursor,
+    queryFn: () =>
+      fetchFeed({
+        path: '/v1/search',
+        requestCursor: cursor,
+        params: () =>
+          buildFilterParams({
+            query,
+            category,
+            provider,
+            tone,
+            color,
+            page,
+            pageSize,
+            cursor,
+            refresh: Boolean(refresh) && !cursor,
+          }),
+        timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
         page,
-        pageSize,
-        cursor,
-        refresh: Boolean(refresh) && !cursor,
+        // Same honesty rule as discover: no unfiltered mock samples
+        // presented as tone/colour matches, and samples relabelled
+        // provider='mock' are never shown as a provider's results.
+        fallbackItems: () =>
+          page === 1 && tone === 'all' && !color && provider === 'all'
+            ? filterMockCatalog({ category, provider, query })
+            : [],
       }),
-    timeoutMs: resolveRequestTimeoutMs({ tone, color, provider }),
-    page,
-    // Same honesty rule as discover: no unfiltered mock samples
-    // presented as tone/colour matches, and samples relabelled
-    // provider='mock' are never shown as a provider's results.
-    fallbackItems: () =>
-      page === 1 && tone === 'all' && !color && provider === 'all'
-        ? filterMockCatalog({ category, provider, query })
-        : [],
   });
 }
 
@@ -604,7 +623,7 @@ export async function searchRemoteWallpapers({
  * allowlist) so a new backend provider works without an app update;
  * both are URI-encoded into the path.
  */
-export async function fetchPhotographerWallpapers({
+async function fetchPhotographerWallpapersUncached({
   provider,
   id,
   page = 1,
@@ -678,8 +697,7 @@ export async function fetchPhotographerWallpapers({
       // preserve-cursor error keeps hasMore for the same-cursor
       // retry; only restart errors end the walk.
       hasMore:
-        classified.cursorError &&
-        !isPreserveCursorError(classified.cursorError)
+        classified.cursorError && !isPreserveCursorError(classified.cursorError)
           ? false
           : Boolean(feed.hasMore || classified.cursor),
       stopReason: classified.stopReason,
@@ -768,6 +786,28 @@ export async function fetchPhotographerWallpapers({
       retryAfterSeconds: error?.retryAfterSeconds || null,
     };
   }
+}
+
+export async function fetchPhotographerWallpapers(args = {}) {
+  const providerSegment = String(args.provider || '')
+    .trim()
+    .toLowerCase();
+  const idSegment = String(args.id || '').trim();
+  return cachedFeedQuery({
+    queryKey: [
+      'photographer',
+      {
+        provider: providerSegment,
+        id: idSegment,
+        page: clampPage(args.page || 1),
+        pageSize: clampPageSize(args.pageSize || 20),
+        cursor: args.cursor || null,
+      },
+    ],
+    staleTime: FEED_STALE_TIMES.photographer,
+    forceRefresh: Boolean(args.refresh) && !args.cursor,
+    queryFn: () => fetchPhotographerWallpapersUncached(args),
+  });
 }
 
 // TODO(reserved, backend P0 point 1): download tracking is intentionally

@@ -170,7 +170,12 @@ export function useZoomPan({
   // Refresh the ref after every render so the PanResponder always
   // acts on the current wallpaper/index/favourite state.
   useEffect(() => {
-    gestureHandlersRef.current = { handleTap, onToggleHud, onDoubleTapFavourite, onSwipe };
+    gestureHandlersRef.current = {
+      handleTap,
+      onToggleHud,
+      onDoubleTapFavourite,
+      onSwipe,
+    };
   });
 
   const panResponder = useRef(
@@ -243,7 +248,8 @@ export function useZoomPan({
           // canvas responder, so their scrolling cannot trigger a
           // wallpaper swipe; dominance thresholds on release do
           // the rest.
-          const horizontalDominant = Math.abs(gesture.dx) >= Math.abs(gesture.dy);
+          const horizontalDominant =
+            Math.abs(gesture.dx) >= Math.abs(gesture.dy);
           translateXAnim.setValue(
             horizontalDominant ? clampOffset(gesture.dx * 0.35, 72) : 0,
           );
@@ -362,6 +368,24 @@ export function useZoomPan({
     translateYAnim.setValue(0);
   }, [scaleAnim, translateYAnim]);
 
+  const setCropScale = useCallback(
+    nextScale => {
+      const g = gestureStateRef.current;
+      const clamped = Math.max(MIN_SCALE, Math.min(MAX_SCALE, nextScale));
+      g.scale = clamped;
+      g.baseScale = clamped;
+      if (clamped <= 1.02) {
+        g.offsetX = 0;
+        g.offsetY = 0;
+        translateXAnim.setValue(0);
+        translateYAnim.setValue(0);
+      }
+      setIsZoomed(clamped > 1.02);
+      scaleAnim.setValue(clamped);
+    },
+    [scaleAnim, translateXAnim, translateYAnim],
+  );
+
   const currentCrop = useCallback(() => {
     const g = gestureStateRef.current;
     return {
@@ -379,6 +403,7 @@ export function useZoomPan({
     resetZoom,
     bounceCanvas,
     resetGesture,
+    setCropScale,
     currentCrop,
     scaleAnim,
     translateXAnim,

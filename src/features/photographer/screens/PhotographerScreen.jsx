@@ -1,11 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  View,
-  Image,
-  Linking,
-  ActivityIndicator,
-  StyleSheet,
-} from 'react-native';
+import { View, Linking, ActivityIndicator, StyleSheet } from 'react-native';
+import { CachedImage } from '../../../components/ui/CachedImage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArrowLeft,
@@ -25,7 +20,6 @@ import {
 } from '../../../hooks/usePaginatedFeed';
 import { providerLabel } from '../../../utils/attribution';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
-import { IMAGE_HEADERS } from '../../../utils/constants';
 import {
   PHOTOGRAPHER_SUPPORT,
   normalizePhotographerInfo,
@@ -91,7 +85,10 @@ export function PhotographerScreen({ route, navigation }) {
         setLoadMoreError(null);
       }
     },
-    onResult: (result, { replace, continuableEmptyAppend, completeFailure }) => {
+    onResult: (
+      result,
+      { replace, continuableEmptyAppend, completeFailure },
+    ) => {
       if (result.photographer) {
         setPhotographer(result.photographer);
       }
@@ -133,9 +130,7 @@ export function PhotographerScreen({ route, navigation }) {
           // refresh/restart, and preserves cursor + hasMore on
           // store-unavailable so the footer retries the same
           // continuation.
-          setLoadMoreError(
-            result.warning || 'Could not load more wallpapers.',
-          );
+          setLoadMoreError(result.warning || 'Could not load more wallpapers.');
         }
         return false;
       }
@@ -243,8 +238,20 @@ export function PhotographerScreen({ route, navigation }) {
     });
   };
 
-  const renderStateCard = ({ icon, title, body, actionTitle, onAction, secondaryActionTitle, onSecondaryAction }) => (
-    <GlassCard variant="glass" padding="xl" style={{ marginTop: theme.spacing.sm }}>
+  const renderStateCard = ({
+    icon,
+    title,
+    body,
+    actionTitle,
+    onAction,
+    secondaryActionTitle,
+    onSecondaryAction,
+  }) => (
+    <GlassCard
+      variant="glass"
+      padding="xl"
+      style={{ marginTop: theme.spacing.sm }}
+    >
       <View style={styles.emptyContent}>
         <View
           style={[
@@ -294,21 +301,18 @@ export function PhotographerScreen({ route, navigation }) {
     <View>
       <View style={styles.profileHeader}>
         {photographer?.avatarUrl ? (
-          <Image
-            source={{ uri: photographer.avatarUrl, headers: IMAGE_HEADERS }}
+          <CachedImage
+            source={{ uri: photographer.avatarUrl }}
             resizeMode="cover"
-            resizeMethod="resize"
-            fadeDuration={0}
             accessibilityLabel={`Avatar of ${photographer.name}`}
-            style={[
-              styles.avatar,
-              { borderColor: theme.colors.glassBorder },
-            ]}
+            style={[styles.avatar, { borderColor: theme.colors.glassBorder }]}
           />
         ) : (
           <View
             accessible
-            accessibilityLabel={`No avatar provided for ${photographer?.name || 'this creator'}`}
+            accessibilityLabel={`No avatar provided for ${
+              photographer?.name || 'this creator'
+            }`}
             style={[
               styles.avatar,
               styles.avatarPlaceholder,
@@ -360,7 +364,10 @@ export function PhotographerScreen({ route, navigation }) {
       {!loading && !error && !isUnsupported && (
         <AppText
           variant="subheading"
-          style={{ marginTop: theme.spacing.lg, marginBottom: theme.spacing.sm }}
+          style={{
+            marginTop: theme.spacing.lg,
+            marginBottom: theme.spacing.sm,
+          }}
         >
           {photographerSupportLabel(support, photographer?.name)}
         </AppText>
@@ -406,7 +413,9 @@ export function PhotographerScreen({ route, navigation }) {
       {loading && (
         <View
           style={{ marginTop: theme.spacing.lg }}
-          accessibilityLabel={`Loading wallpapers by ${photographer?.name || 'creator'}`}
+          accessibilityLabel={`Loading wallpapers by ${
+            photographer?.name || 'creator'
+          }`}
         >
           <WallpaperGridSkeleton count={6} />
         </View>

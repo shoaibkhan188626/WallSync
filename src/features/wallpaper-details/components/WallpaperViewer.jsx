@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Image, Animated } from 'react-native';
+import { View, Animated } from 'react-native';
 import { Heart } from 'lucide-react-native';
 import Svg, {
   Defs,
@@ -9,7 +9,8 @@ import Svg, {
   Rect,
 } from 'react-native-svg';
 import { LockScreenPreview } from './LockScreenPreview';
-import { IMAGE_HEADERS } from '../../../utils/constants';
+import { CachedImage } from '../../../components/ui/CachedImage';
+import { previewOverlays } from '../../../utils/customization';
 import { detailsStyles as styles } from './detailsStyles';
 
 /**
@@ -65,11 +66,10 @@ export function WallpaperViewer({
         ]}
       >
         {Boolean(source.previewUrl) && (
-          <Image
-            source={{ uri: source.previewUrl, headers: IMAGE_HEADERS }}
+          <CachedImage
+            source={{ uri: source.previewUrl }}
             resizeMode="cover"
-            resizeMethod="resize"
-            fadeDuration={0}
+            priority="high"
             blurRadius={edits.blur}
             onLoad={() => setPreviewLoaded(true)}
             onError={() => {
@@ -82,38 +82,36 @@ export function WallpaperViewer({
                 Boolean(source.originalUrl) &&
                 source.originalUrl !== source.previewUrl;
               if (!hasDistinctOriginal || fullFailed) {
-                showStatus(
-                  'Could not load this wallpaper preview.',
-                  'danger',
-                );
+                showStatus('Could not load this wallpaper preview.', 'danger');
               }
             }}
             style={imageDimensions}
           />
         )}
 
-        {Boolean(source.originalUrl) && source.originalUrl !== source.previewUrl && !fullFailed && (
-          <Image
-            source={{ uri: source.originalUrl, headers: IMAGE_HEADERS }}
-            resizeMode="cover"
-            resizeMethod="resize"
-            fadeDuration={0}
-            blurRadius={edits.blur}
-            onLoad={() => setFullLoaded(true)}
-            onError={() => {
-              setFullFailed(true);
-              // Mirror of the preview handler: only complain when the
-              // preview layer is not already showing the wallpaper.
-              if (!previewLoaded && (previewFailed || !source.previewUrl)) {
-                showStatus(
-                  'Could not load this wallpaper preview.',
-                  'danger',
-                );
-              }
-            }}
-            style={[imageDimensions, { opacity: fullLoaded ? 1 : 0 }]}
-          />
-        )}
+        {Boolean(source.originalUrl) &&
+          source.originalUrl !== source.previewUrl &&
+          !fullFailed && (
+            <CachedImage
+              source={{ uri: source.originalUrl }}
+              resizeMode="cover"
+              priority="high"
+              blurRadius={edits.blur}
+              onLoad={() => setFullLoaded(true)}
+              onError={() => {
+                setFullFailed(true);
+                // Mirror of the preview handler: only complain when the
+                // preview layer is not already showing the wallpaper.
+                if (!previewLoaded && (previewFailed || !source.previewUrl)) {
+                  showStatus(
+                    'Could not load this wallpaper preview.',
+                    'danger',
+                  );
+                }
+              }}
+              style={[imageDimensions, { opacity: fullLoaded ? 1 : 0 }]}
+            />
+          )}
       </Animated.View>
       {/* Double-tap favourite burst. Always mounted, opacity-driven,
           never blocks touches. Filled when the toggle added the
@@ -130,11 +128,7 @@ export function WallpaperViewer({
       >
         <Heart
           size={84}
-          color={
-            liked
-              ? theme.colors.danger
-              : theme.colors.overlayText
-          }
+          color={liked ? theme.colors.danger : theme.colors.overlayText}
           fill={liked ? theme.colors.danger : 'transparent'}
         />
       </Animated.View>
@@ -143,23 +137,16 @@ export function WallpaperViewer({
           the native render closely; contrast is approximated with a wash
           overlay and blur via Image blurRadius — the applied/saved render
           is computed natively and is exact. */}
-      {edits.dim > 0 && (
+      {previewOverlays(edits).map((overlay, index) => (
         <View
-          pointerEvents="none"
-          style={[imageDimensions, { backgroundColor: '#000', opacity: edits.dim }]}
-        />
-      )}
-      {edits.contrast !== 1 && (
-        <View
+          key={`edit-overlay-${index}`}
           pointerEvents="none"
           style={[
             imageDimensions,
-            edits.contrast > 1
-              ? { backgroundColor: '#000', opacity: (edits.contrast - 1) * 0.22 }
-              : { backgroundColor: '#FFF', opacity: (1 - edits.contrast) * 0.3 },
+            { backgroundColor: overlay.color, opacity: overlay.opacity },
           ]}
         />
-      )}
+      ))}
       {edits.vignette > 0 && (
         <Svg
           pointerEvents="none"
@@ -168,12 +155,28 @@ export function WallpaperViewer({
           style={imageDimensions}
         >
           <Defs>
-            <RadialGradient id="wallsyncVignette" cx="50%" cy="50%" rx="75%" ry="75%">
+            <RadialGradient
+              id="wallsyncVignette"
+              cx="50%"
+              cy="50%"
+              rx="75%"
+              ry="75%"
+            >
               <Stop offset="55%" stopColor="#000" stopOpacity="0" />
-              <Stop offset="100%" stopColor="#000" stopOpacity={String(edits.vignette)} />
+              <Stop
+                offset="100%"
+                stopColor="#000"
+                stopOpacity={String(edits.vignette)}
+              />
             </RadialGradient>
           </Defs>
-          <Rect x="0" y="0" width={screenWidth} height={screenHeight} fill="url(#wallsyncVignette)" />
+          <Rect
+            x="0"
+            y="0"
+            width={screenWidth}
+            height={screenHeight}
+            fill="url(#wallsyncVignette)"
+          />
         </Svg>
       )}
 

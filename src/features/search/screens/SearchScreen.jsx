@@ -16,7 +16,6 @@ import { useTabRetapScroll } from '../../../hooks/useTabRetapScroll';
 import {
   WALLPAPER_CATEGORIES,
   WALLPAPER_PROVIDERS,
-  
 } from '../../../utils/constants';
 import { resolveEmptyFeedState } from '../../../utils/feedState';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
@@ -85,7 +84,7 @@ export function SearchScreen({ navigation }) {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(query.trim());
-    }, 350);
+    }, 600);
 
     return () => clearTimeout(timer);
   }, [query]);
@@ -155,7 +154,13 @@ export function SearchScreen({ navigation }) {
   }, [hasActiveFilter, runSearch]);
 
   const handleEndReached = () => {
-    if (loading || loadingMore || loadMoreError || !hasMore || page >= FEED_MAX_PAGE) {
+    if (
+      loading ||
+      loadingMore ||
+      loadMoreError ||
+      !hasMore ||
+      page >= FEED_MAX_PAGE
+    ) {
       return;
     }
     runSearch({ targetPage: page + 1, replace: false });
@@ -196,6 +201,7 @@ export function SearchScreen({ navigation }) {
       <SearchInput
         value={query}
         onChangeText={text => setQuery(text.slice(0, 100))}
+        onSubmitEditing={() => setDebouncedQuery(query.trim())}
         placeholder="Mountains, astrophotography, architecture..."
         style={{ marginBottom: theme.spacing.md }}
       />
@@ -398,7 +404,9 @@ export function SearchScreen({ navigation }) {
               title="Load more results"
               variant="glass"
               size="sm"
-              onPress={() => runSearch({ targetPage: page + 1, replace: false })}
+              onPress={() =>
+                runSearch({ targetPage: page + 1, replace: false })
+              }
               style={{ marginTop: theme.spacing.md }}
             />
           )}
@@ -457,6 +465,7 @@ export function SearchScreen({ navigation }) {
   return (
     <ScreenContainer>
       <MasonryWallpaperGrid
+        hideCategoryBadge={selectedCategory !== 'all'}
         ref={listRef}
         items={hasActiveFilter && !loading ? results : []}
         onScroll={handleScroll}
