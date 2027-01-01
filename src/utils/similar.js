@@ -1,5 +1,4 @@
 import { MAX_QUERY_LENGTH, normalizeCategory } from './apiContract';
-import { WALLPAPER_CATEGORIES } from './constants';
 
 // Tags that say nothing about subject matter; a search built from
 // these returns the whole catalog, not similar wallpapers.
@@ -40,8 +39,20 @@ const GENERIC_TAGS = new Set([
   'new',
   'art',
   'digital',
-  // Category ids duplicate the category fallback below.
-  ...WALLPAPER_CATEGORIES.map(c => c.id),
+  // Only broad shelf names are generic. Subject categories
+  // (mountains, ocean, forest...) are real search terms.
+  'all',
+  'nature',
+  'travel',
+  'cinematic',
+  'abstract',
+  'minimal',
+  'amoled',
+  'gradient',
+  'neon',
+  'retro',
+  'technology',
+  'superhero',
 ]);
 
 const MIN_TAG_LENGTH = 3;
@@ -114,7 +125,11 @@ function imageKey(item) {
  * (providers overlap, so the same photo arrives under different ids).
  * Items without an id or an image cannot render in the rail.
  */
-export function filterSimilarItems(items, currentWallpaper, limit = SIMILAR_LIMIT) {
+export function filterSimilarItems(
+  items,
+  currentWallpaper,
+  limit = SIMILAR_LIMIT,
+) {
   if (!Array.isArray(items)) return [];
   const currentId = currentWallpaper?.id;
   const currentImage = imageKey(currentWallpaper);
