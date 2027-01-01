@@ -1,13 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import {
-  View,
-  ScrollView,
-  ActivityIndicator,
-  StyleSheet,
-} from 'react-native';
+import { View, ScrollView, ActivityIndicator, StyleSheet } from 'react-native';
 import { useTheme } from '../../../hooks/useTheme';
 import { searchRemoteWallpapers } from '../../../services/wallpaperApi';
-import { buildSimilarQuery, filterSimilarItems } from '../../../utils/similar';
+import {
+  buildSimilarQuery,
+  buildSimilarQueries,
+  filterSimilarItems,
+} from '../../../utils/similar';
 import { AppText, Divider, WallpaperCard } from '../../../components';
 
 /**
@@ -36,40 +35,42 @@ export function SimilarWallpapersRail({
 
   useEffect(() => {
     let cancelled = false;
-    const request = buildSimilarQuery(wallpaper);
-    if (!request) {
+    const requests = buildSimilarQueries(wallpaper);
+    if (requests.length === 0) {
       setItems([]);
       setLoading(false);
       return undefined;
     }
     setLoading(true);
-    searchRemoteWallpapers({
-      query: request.query,
-      category: request.category,
-      page: 1,
-      pageSize: 20,
-    })
-      .then(result => {
-        if (cancelled) return;
-        // Offline samples / warnings are not real similar results.
-        if (result.isOfflineFallback || result.warning) {
-          setItems([]);
-        } else {
-          setItems(filterSimilarItems(result.items, wallpaper));
+    (async () => {
+      for (const request of requests) {
+        try {
+          const result = await searchRemoteWallpapers({
+            query: request.query,
+            category: request.category,
+            page: 1,
+            pageSize: 20,
+          });
+          if (cancelled) return;
+          if (result.isOfflineFallback || result.warning) continue;
+          const found = filterSimilarItems(result.items, wallpaper);
+          if (found.length > 0) {
+            setItems(found);
+            setLoading(false);
+            return;
+          }
+        } catch {
+          if (cancelled) return;
         }
+      }
+      if (!cancelled) {
+        setItems([]);
         setLoading(false);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setItems([]);
-          setLoading(false);
-        }
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };
-    // One fetch per wallpaper identity; route params are stable for
-    // the lifetime of a Details screen instance.
   }, [wallpaper]);
 
   if (!loading && items.length === 0) {
@@ -100,10 +101,7 @@ export function SimilarWallpapersRail({
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerStyle={[
-            styles.rail,
-            { marginTop: theme.spacing.xs },
-          ]}
+          contentContainerStyle={[styles.rail, { marginTop: theme.spacing.xs }]}
         >
           {items.map(item => (
             <WallpaperCard

@@ -115,6 +115,46 @@ export function buildSimilarQuery(wallpaper) {
   return null;
 }
 
+/**
+ * Fallback chain for the similar rail, most specific first: the
+ * full tag query, then the first tag alone, then the wallpaper's
+ * own category feed. The rail tries each until one returns items,
+ * so it is never empty just because three tags together matched
+ * nothing.
+ */
+
+export function buildSimilarQueries(wallpaper) {
+  const queries = [];
+  const seen = new Set();
+  const add = request => {
+    if (!request) return;
+    const key = `${request.query}|${request.category}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    queries.push(request);
+  };
+
+  add(buildSimilarQueries(wallpaper));
+
+  const metadata = wallpaper?.metadata || {};
+  const tags = meaningfulTags(metadata.tags);
+  if (tags.length > 1) {
+    add({ query: tags[0].slice(0, MAX_QUERY_LENGTH), category: 'all' });
+  }
+
+  const categories = Array.isArray(metadata.categories)
+    ? metadata.categories
+    : [];
+  for (const raw of categories) {
+    const category = normalizeCategory(raw);
+    if (category !== 'all') {
+      add({ query: '', category });
+      break;
+    }
+  }
+  return queries;
+}
+
 function imageKey(item) {
   const url = item?.source?.previewUrl || item?.source?.originalUrl;
   return typeof url === 'string' && url.trim() ? url.trim() : null;

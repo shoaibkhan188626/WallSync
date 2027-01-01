@@ -509,9 +509,9 @@ export function DiscoverScreen({ navigation }) {
         style={{ marginBottom: theme.spacing.sm }}
       />
 
-      {selectedCategory === 'all' && !hasFilter && wallpapers.length > 0 && (
+      {selectedCategory === 'all' && !hasFilter && wotd && (
         <Pressable
-          onPress={() => openDetails(wallpaperOfTheDay(wallpapers))}
+          onPress={() => openDetails(wotd)}
           accessibilityRole="button"
           accessibilityLabel="Wallpaper of the day, open details"
           style={[
@@ -525,9 +525,7 @@ export function DiscoverScreen({ navigation }) {
         >
           <CachedImage
             source={{
-              uri:
-                wallpaperOfTheDay(wallpapers)?.source?.previewUrl ||
-                wallpaperOfTheDay(wallpapers)?.source?.originalUrl,
+              uri: wotd?.source?.previewUrl || wotd?.source?.originalUrl,
             }}
             resizeMode="cover"
             style={StyleSheet.absoluteFill}
@@ -538,7 +536,7 @@ export function DiscoverScreen({ navigation }) {
               WALLPAPER OF THE DAY
             </AppText>
             <AppText variant="title" color="#FFFFFF" numberOfLines={1}>
-              {wallpaperOfTheDay(wallpapers)?.metadata?.title || 'Today’s pick'}
+              {wotd?.metadata?.title || 'Today’s pick'}
             </AppText>
           </View>
         </Pressable>
