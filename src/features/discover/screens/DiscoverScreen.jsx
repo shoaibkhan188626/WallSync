@@ -61,6 +61,13 @@ import {
 import { shouldShowScrollTop } from '../../../components/ui/ScrollTopFab';
 import { useWallpaperActions } from '../../wallpaper-actions/useWallpaperActions';
 import { WallpaperActionSheet } from '../../wallpaper-actions/components/WallpaperActionSheet';
+import {
+  PINNED_CATEGORIES_STORAGE_KEY,
+  parsePinnedCategories,
+  serializePinnedCategories,
+  togglePinnedCategory,
+  orderCategories,
+} from '../../../utils/pinnedCategories';
 
 const AUTO_ROTATION_CARD_DISMISSED_KEY =
   '@wallsync/discover_auto_rotation_card_dismissed_v1';
@@ -79,6 +86,32 @@ export function DiscoverScreen({ navigation }) {
   const insets = useSafeAreaInsets();
 
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [pinnedCategories, setPinnedCategories] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    storage
+      .getItem(PINNED_CATEGORIES_STORAGE_KEY)
+      .then(raw => {
+        if (!cancelled) {
+          setPinnedCategories(parsePinnedCategories(raw));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleTogglePinned = useCallback(categoryId => {
+    setPinnedCategories(previous => {
+      const next = togglePinnedCategory(previous, categoryId);
+      storage
+        .setItem(PINNED_CATEGORIES_STORAGE_KEY, serializePinnedCategories(next))
+        .catch(() => {});
+      return next;
+    });
+  }, []);
   // Phase B tone/colour filters. They persist across category
   // switches (only the refresh seed is category-scoped), so a user
   // browsing AMOLED nature can hop to AMOLED space in one tap.
@@ -503,9 +536,11 @@ export function DiscoverScreen({ navigation }) {
       </View>
 
       <CategoryPillList
-        categories={WALLPAPER_CATEGORIES}
+        categories={orderCategories(WALLPAPER_CATEGORIES, pinnedCategories)}
         selectedId={selectedCategory}
         onSelect={setSelectedCategory}
+          onLongPress={handleTogglePinned}
+          pinnedIds={pinnedCategories}
         style={{ marginBottom: theme.spacing.sm }}
       />
 

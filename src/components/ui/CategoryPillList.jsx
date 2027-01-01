@@ -7,6 +7,8 @@ export function CategoryPillList({
   categories,
   selectedId,
   onSelect,
+  onLongPress,
+  pinnedIds,
   style,
   accessibilityLabelPrefix = 'Category',
 }) {
@@ -25,10 +27,11 @@ export function CategoryPillList({
 
         return (
           <Pressable
+            onLongPress={onLongPress ? () => onLongPress(item.id) : undefined}
             key={item.id}
             onPress={() => onSelect(item.id)}
             accessibilityRole="button"
-            accessibilityLabel={`${accessibilityLabelPrefix} ${item.label}`}
+            accessibilityLabel={`${accessibilityLabelPrefix} ${pinnedIds?.includes(item.id) ? `📌 ${item.label}` : item.label}`}
             accessibilityState={{ selected: isSelected }}
             style={[
               styles.pill,
