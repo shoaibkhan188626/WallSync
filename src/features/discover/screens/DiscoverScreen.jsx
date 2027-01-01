@@ -28,7 +28,12 @@ import {
   WALLPAPER_PROVIDERS,
 } from '../../../utils/constants';
 import { resolveEmptyFeedState } from '../../../utils/feedState';
-import { wallpaperOfTheDay } from '../../../utils/wallpaperOfDay';
+import {
+  wallpaperOfTheDay,
+  parseStoredWotd,
+  serializeWotd,
+  WOTD_STORAGE_KEY,
+} from '../../../utils/wallpaperOfDay';
 import { buildDetailsListContext } from '../../../utils/detailsSwipe';
 import { fetchDiscoverWallpapers } from '../../../services/wallpaperApi';
 import {
@@ -121,6 +126,7 @@ export function DiscoverScreen({ navigation }) {
   // for users who already dismissed them.
   const [rotationCardDismissed, setRotationCardDismissed] = useState(null);
   const [longPressHintSeen, setLongPressHintSeen] = useState(null);
+  const [wotd, setWotd] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -162,6 +168,40 @@ export function DiscoverScreen({ navigation }) {
     setLongPressHintSeen(true);
     storage.setString(LONG_PRESS_HINT_SEEN_KEY, '1').catch(() => {});
   }, []);
+
+  // Pin today's pick: stored wallpaper wins all day; first feed
+  // of the day chooses and stores it.
+  useEffect(() => {
+    let cancelled = false;
+    storage
+      .getString(WOTD_STORAGE_KEY)
+      .then(raw => {
+        if (cancelled) return;
+        const stored = parseStoredWotd(raw);
+        if (stored) {
+          setWotd(stored);
+        } else if (wallpapers.length > 0) {
+          const pick = wallpaperOfTheDay(wallpapers);
+          if (pick) {
+            setWotd(pick);
+            storage
+              .setString(WOTD_STORAGE_KEY, serializeWotd(pick))
+              .catch(() => {});
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled && wallpapers.length > 0) {
+          setWotd(wallpaperOfTheDay(wallpapers));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Only the first non-empty feed matters; later pages must not
+    // change today's pick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wallpapers.length > 0]);
 
   const listRef = useRef(null);
   const activeCategoryRef = useRef(selectedCategory);
