@@ -17,7 +17,7 @@
 // 1/1.6 .. 1/0.9. Decided from metadata before the image loads,
 // so cards never jump while previews stream in.
 export const MASONRY_MIN_HEIGHT_RATIO = 0.9;
-export const MASONRY_MAX_HEIGHT_RATIO = 1.6;
+export const MASONRY_MAX_HEIGHT_RATIO = 2.0;
 export const MASONRY_MIN_ASPECT = 1 / MASONRY_MAX_HEIGHT_RATIO;
 export const MASONRY_MAX_ASPECT = 1 / MASONRY_MIN_HEIGHT_RATIO;
 // Items per virtualized segment. 12 cards ≈ 3 phone screens of
@@ -103,6 +103,7 @@ export function distributeMasonryColumns(
     let bestMask = 1;
     let bestDiff = Infinity;
     for (let mask = 1; mask < 1 << entries.length; mask += 2) {
+        if (mask & 2) continue; // item 1 anchors column 1
       let h0 = 0;
       for (let i = 0; i < entries.length; i += 1) {
         if (mask & (1 << i)) h0 += entries[i].height;
