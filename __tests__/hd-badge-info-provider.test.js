@@ -566,7 +566,7 @@ describe('AutomationPanel provider row', () => {
       expect.objectContaining({ category: 'nature', provider: 'nasa' }),
     );
 
-    await press('Unsplash');
+    await press('Unsplash, Recommended');
     expect(fetchDiscoverWallpapers).toHaveBeenCalledWith(
       expect.objectContaining({ category: 'nature', provider: 'unsplash' }),
     );
