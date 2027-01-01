@@ -327,44 +327,7 @@ fun getEditedResult(promise: Promise) {
   // After returning from the editor: the edited file if it changed in
   // place, else the newest gallery image (editors that save a copy),
   // else null (cancelled / nothing saved).
-  @ReactMethod
-  fun getEditedResult(promise: Promise) {
-    runLocked(promise, "EDIT_FAILED") {
-      val pending = pendingEditUri ?: return@runLocked null
-      val resolver = reactApplicationContext.contentResolver
-      var result: String? = null
-      // Newest gallery image first: covers save-a-copy editors.
-      try {
-        resolver.query(
-          MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-          arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_MODIFIED),
-          null, null, MediaStore.Images.Media.DATE_MODIFIED + " DESC"
-        )?.use { c ->
-          if (c.moveToFirst()) {
-            val id = c.getLong(0); val modified = c.getLong(1)
-            val newest = ContentUris.withAppendedId(
-              MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id).toString()
-            if (newest != pending && modified >= pendingEditSinceSec - 2) {
-              result = newest
-            }
-          }
-        }
-      } catch (e: Exception) { /* fall through to in-place check */ }
-      if (result == null) {
-        val uri = Uri.parse(pending)
-        var modified = 0L
-        try {
-          resolver.query(uri, arrayOf(MediaStore.Images.Media.DATE_MODIFIED),
-            null, null, null)?.use { c -> if (c.moveToFirst()) modified = c.getLong(0) }
-        } catch (e: Exception) { }
-        if (modified > pendingEditSinceSec || querySize(uri) != pendingEditSize) {
-          result = pending
-        }
-      }
-      if (result != null) pendingEditUri = null
-      result
-    }
-  }
+  
 
   // Phase C: share-in. MainActivity is singleTask; a SEND intent lands
   // in onNewIntent (warm) or the launch intent (cold). JS polls this on
