@@ -9,8 +9,8 @@ describe('gaming + anime categories', () => {
     expect(byId.anime).toBe('Anime');
     expect(byId.abstract).toBe('Abstract');
     // all + 10 backend categories, no duplicates.
-    expect(WALLPAPER_CATEGORIES).toHaveLength(11);
-    expect(new Set(WALLPAPER_CATEGORIES.map(c => c.id)).size).toBe(11);
+    expect(WALLPAPER_CATEGORIES).toHaveLength(31);
+    expect(new Set(WALLPAPER_CATEGORIES.map(c => c.id)).size).toBe(31);
   });
 
   test('normalizeCategory accepts the new ids, junk still collapses to all', () => {
