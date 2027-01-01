@@ -259,42 +259,62 @@ class WallSyncWallpaperModule(
   }
 
   // -------------------------------------------------------------------------
-
-  // System edit hand-off: save a copy to MediaStore (Pictures/WallSync),
-  // hand it to the user's chosen editor via ACTION_EDIT with read+write
-  // grants, and remember it so getEditedResult can pick the result up.
-  @ReactMethod
-  fun editInSystem(sourceUri: String, title: String, provider: String, promise: Promise) {
-    runLocked(promise, "EDIT_FAILED") {
-      val activity = reactApplicationContext.currentActivity
-        ?: throw WallpaperException("EDIT_FAILED", "No active screen.")
-      val saved = WallpaperEngine.saveToGallery(
-        reactApplicationContext, sourceUri, title, provider)
-      val uri = Uri.parse(saved)
-      val resolver = reactApplicationContext.contentResolver
-      pendingEditUri = saved
-      pendingEditSinceSec = System.currentTimeMillis() / 1000
-      pendingEditSize = querySize(uri)
-      val mime = resolver.getType(uri) ?: "image/jpeg"
-      val edit = Intent(Intent.ACTION_EDIT).apply {
-        setDataAndType(uri, mime)
-        clipData = ClipData.newUri(resolver, title, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-      }
-      val chooser = Intent.createChooser(edit, "Edit with").apply {
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-      }
-      try {
-        activity.startActivity(chooser)
-        true
-      } catch (e: ActivityNotFoundException) {
-        pendingEditUri = null
-        false
-      }
+  // After returning from the editor: proof first, guess last.
+// 1. Our own file changed in place -> that is the edit, proven.
+// 2. Else a save-a-copy editor: only accept an image created
+//    after editing started, in a Pictures folder. Never grab
+//    the newest gallery image blindly (a WhatsApp download
+//    during editing is not the edit).
+// 3. Else null (cancelled / nothing saved).
+@ReactMethod
+fun getEditedResult(promise: Promise) {
+  runLocked(promise, "EDIT_FAILED") {
+    val pending = pendingEditUri ?: return@runLocked null
+    val resolver = reactApplicationContext.contentResolver
+    var result: String? = null
+    // 1. In-place change is proof.
+    val uri = Uri.parse(pending)
+    var modified = 0L
+    try {
+      resolver.query(uri, arrayOf(MediaStore.Images.Media.DATE_MODIFIED),
+        null, null, null)?.use { c -> if (c.moveToFirst()) modified = c.getLong(0) }
+    } catch (e: Exception) { }
+    if (modified > pendingEditSinceSec || querySize(uri) != pendingEditSize) {
+      result = pending
     }
+    // 2. Save-a-copy fallback, tightly scoped.
+    if (result == null) {
+      try {
+        resolver.query(
+          MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+          arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.RELATIVE_PATH
+          ),
+          MediaStore.Images.Media.DATE_ADDED + " >= ?",
+          arrayOf(pendingEditSinceSec.toString()),
+          MediaStore.Images.Media.DATE_ADDED + " DESC"
+        )?.use { c ->
+          while (c.moveToNext()) {
+            val id = c.getLong(0)
+            val relativePath = c.getString(2) ?: ""
+            val candidate = ContentUris.withAppendedId(
+              MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id).toString()
+            if (candidate != pending &&
+                relativePath.startsWith("Pictures")) {
+              result = candidate
+              break
+            }
+          }
+        }
+      } catch (e: Exception) { /* no copy found */ }
+    }
+    if (result != null) pendingEditUri = null
+    result
   }
+}
+  
 
   private fun querySize(uri: Uri): Long {
     return try {
